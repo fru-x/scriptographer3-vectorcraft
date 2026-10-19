@@ -68,6 +68,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("plugin-worker", Class::Exempt),
     ("thumbnail-handler", Class::Exempt),
     ("cut", Class::Layer(3)),
+    ("papercraft", Class::Layer(6)),
     ("quicklook", Class::Layer(4)),
 ];
 
