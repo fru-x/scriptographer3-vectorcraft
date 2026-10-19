@@ -2368,7 +2368,8 @@ fn saves_document(id: &str) -> bool {
 /// is recorded on its own so it survives preview replacement and cancellation. An undo group begins
 /// or ends as its command runs, so its entry keeps its place in the journal.
 pub(super) fn journals_in_preview(it: &Interaction, id: &str, typing: bool) -> bool {
-    id != "text.rescanFonts" && !id.starts_with("edit.undoGroup.") && !typing && !(it.dialog_preview && saves_document(id))
+    // `document.patch` changes the document the interaction started from, beneath its preview.
+    !matches!(id, "text.rescanFonts" | cmd::patch::CMD) && !id.starts_with("edit.undoGroup.") && !typing && !(it.dialog_preview && saves_document(id))
 }
 
 /// Direct file output still to record. For screen exports, use the buffered write outcome.
