@@ -104,6 +104,7 @@ vectorcraft-js = { path = "crates/js" }
 vectorcraft-apischema = { path = "crates/apischema" }
 # The bounded reader of a native file's embedded preview.
 vectorcraft-quicklook = { path = "crates/quicklook" }
+vectorcraft-papercraft = { path = "crates/papercraft" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }

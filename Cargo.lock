@@ -9230,11 +9230,15 @@ name = "vectorcraft-papercraft"
 version = "0.25.3"
 dependencies = [
  "boa_engine",
+ "craft-geom",
  "js-sys",
  "serde_json",
  "svgtypes 0.16.1",
  "thiserror 2.0.21",
  "v8",
+ "vectorcraft-color",
+ "vectorcraft-doc",
+ "vectorcraft-engine",
  "wasm-bindgen",
  "web-sys",
 ]
