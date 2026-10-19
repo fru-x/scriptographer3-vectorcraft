@@ -191,6 +191,46 @@ impl Session {
         }
     }
 
+    /// Open an undo group that continues the active document's newest undo step: until
+    /// [`Session::end_undo_group`], edits add to it instead of recording a step of their own. For
+    /// a caller that makes many edits over time as one step (a running script) and knows nothing
+    /// else changed the document since its last one. Without an undo step, or while another group
+    /// is open, it does nothing and edits record as usual. Returns whether it opened the group.
+    pub fn extend_newest_undo_step(&mut self) -> bool {
+        let (paint, gradient_marks) = (self.paint.clone(), self.gradient_marks());
+        let Some(st) = self.active_mut().filter(|st| st.undo_group.is_none()) else {
+            return false;
+        };
+        let Some(newest) = st.history.undo.last() else {
+            return false;
+        };
+        // The paints from before the step's first command: a colour-mode step kept them.
+        let paint = newest.color_mode_paints.as_ref().map_or(paint, |(before, _)| before.clone());
+        let (first, label) = (Some(newest.doc.clone()), Some(newest.label.clone()));
+        let gradient_marks = newest.gradient_marks.unwrap_or(gradient_marks);
+        st.undo_group = Some(UndoGroup {
+            id: Arc::new(()),
+            first,
+            redo: vec![],
+            earlier_redo: vec![],
+            symbol_edit_return: st.history.symbol_edit_return.clone(),
+            undone_target: None,
+            reselect_changed: false,
+            journal: vec![],
+            steps: vec![],
+            history_moves: vec![],
+            joined_scopes: vec![],
+            moved_states: vec![],
+            label,
+            paint,
+            gradient_marks,
+            isolation: st.isolation,
+            isolation_changes: st.isolation_changes,
+            transform_again: RepeatBaseline::capture(st),
+        });
+        true
+    }
+
     /// Close the open undo groups: their edits stay one undo step or, `cancel`led (Escape), are
     /// undone and dropped from the journal. A group begun with `edit.undoGroup.begin` ends too, so
     /// documents opened after this open no undo group.
