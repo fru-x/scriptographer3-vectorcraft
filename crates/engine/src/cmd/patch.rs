@@ -14,7 +14,7 @@ use super::globaledit::MeshEffect;
 use super::patterncmds::PatternOptions;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::session::Edit;
-use crate::{Result, Session};
+use crate::{DocState, Result, Session};
 
 pub(crate) const CMD: &str = "document.patch";
 
@@ -127,7 +127,7 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if s.in_interaction() {
         let (ids, skipped) = beneath_interaction(s, &mut ops, keep.unwrap_or_default())?;
-        return based(s, result(&ids, Some(skipped)));
+        return Ok(based(s.doc()?, result(&ids, Some(skipped))));
     }
     let skipped = match keep {
         Some(keep) => {
@@ -138,7 +138,7 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // All of it left out, or there already: nothing to record.
     if ops.changes_nothing(&s.doc()?.doc) {
-        return based(s, result(&[], skipped));
+        return Ok(based(s.doc()?, result(&[], skipped)));
     }
     // The step the caller's last patch reported: added to while it is the newest step, so an edit
     // made since keeps its own step, and this patch records one.
@@ -164,16 +164,16 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(step) = step {
         result["step"] = json!(step);
     }
-    based(s, result)
+    Ok(based(s.doc()?, result))
 }
 
-/// `result` with the document's `uid`, `revision` and `identity`, the base of the next patch.
-fn based(s: &Session, mut result: Value) -> Result<Value> {
-    let st = s.doc()?;
-    result["uid"] = json!(st.uid);
-    result["revision"] = json!(st.revision);
-    result["identity"] = json!(st.svg_source_draft_identity());
-    Ok(result)
+/// `value` with the `uid`, `revision` and `identity` of the document `st`: a patch made of it as it
+/// is now, or the reply that gives the next patch its base.
+pub fn based(st: &DocState, mut value: Value) -> Value {
+    value["uid"] = json!(st.uid);
+    value["revision"] = json!(st.revision);
+    value["identity"] = json!(st.svg_source_draft_identity());
+    value
 }
 
 fn result(ids: &[Option<u64>], skipped: Option<Skipped>) -> Value {
