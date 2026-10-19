@@ -75,7 +75,7 @@ pub mod packs;
 mod paint;
 mod panelcmds;
 pub mod params;
-mod patch;
+pub mod patch;
 mod path;
 pub use path::can_join_selection;
 pub(crate) use path::forget_lost_points;
