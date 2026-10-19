@@ -372,7 +372,9 @@ impl Session {
             // survives preview cancellation and must not turn layout cache changes into an undo step.
             // Commands that leave typing active are already accepted independently of its
             // replaceable text preview. Journal them now without consuming that preview.
-            if let Some(it) = self.active_mut().and_then(|d| d.interaction.as_mut()).filter(|_| id != "text.rescanFonts" && !typing) {
+            // `document.patch` changes the document the interaction started from, beneath its preview.
+            let accepted = typing || matches!(id, "text.rescanFonts" | cmd::patch::CMD);
+            if let Some(it) = self.active_mut().and_then(|d| d.interaction.as_mut()).filter(|_| !accepted) {
                 // Commands run directly in a panel's preview change its shown document. Keep them
                 // with the preview for replay; replacing or canceling the preview discards them too.
                 // An unapplied tool preview is replaced by the direct edit, not journaled as art.
