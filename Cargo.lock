@@ -9722,6 +9722,7 @@ dependencies = [
  "vectorcraft-doc",
  "vectorcraft-engine",
  "vectorcraft-format",
+ "vectorcraft-text",
  "wasm-bindgen",
  "web-sys",
 ]
