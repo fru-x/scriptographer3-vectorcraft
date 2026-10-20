@@ -9235,6 +9235,7 @@ dependencies = [
  "vectorcraft-engine",
  "vectorcraft-format",
  "vectorcraft-text",
+ "vello_common",
  "vello_cpu",
  "wasm-bindgen",
  "web-sys",
