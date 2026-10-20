@@ -14,7 +14,7 @@ use vectorcraft_color::{BlendMode, Color, Paint};
 use vectorcraft_doc::{Appearance, Document, LayerColor, LineCap, LineJoin, Node, NodeId, NodeKind};
 
 use crate::binding::{Patch, node, number};
-use crate::source::item_json;
+use crate::host::item_json;
 use crate::{Call, Error, Value, method, object};
 
 /// Paper.js's `ChangeFlag`s.
