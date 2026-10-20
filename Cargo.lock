@@ -9227,6 +9227,7 @@ dependencies = [
  "serde_json",
  "svgtypes 0.16.1",
  "thiserror 2.0.21",
+ "ureq",
  "v8",
  "vectorcraft-color",
  "vectorcraft-doc",
