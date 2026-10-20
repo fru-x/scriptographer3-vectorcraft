@@ -245,3 +245,7 @@ egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e0
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+# Boa 0.22.0 with the fix for boa-dev/boa#5600 (a getter that defines an own property ran again from
+# the same property read: PaperCraft's lost move in the Boa engine). Drop it for the Boa release with
+# the fix.
+boa_engine = { git = "https://github.com/lehni/boa", rev = "11304bd4baeb5c7c5293bfc3f0d350ade16e4a7a" }
