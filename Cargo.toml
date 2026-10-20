@@ -104,7 +104,7 @@ vectorcraft-js = { path = "crates/js" }
 vectorcraft-apischema = { path = "crates/apischema" }
 # The bounded reader of a native file's embedded preview.
 vectorcraft-quicklook = { path = "crates/quicklook" }
-vectorcraft-papercraft = { path = "crates/papercraft" }
+vectorcraft-scriptographer = { path = "crates/scriptographer" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
@@ -246,10 +246,10 @@ egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e
 eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
 # Boa 0.22.0 with the fix for boa-dev/boa#5600 (a getter that defines an own property ran again from
-# the same property read: PaperCraft's lost move in the Boa engine). Drop it for the Boa release with
+# the same property read: Scriptographer's lost move in the Boa engine). Drop it for the Boa release with
 # the fix.
 boa_engine = { git = "https://github.com/lehni/boa", rev = "11304bd4baeb5c7c5293bfc3f0d350ade16e4a7a" }
 # color 0.3.3 (under peniko and vello) with linebender/color#231: the named colors spelled grey,
-# and legacy hsl() with whitespace before its commas, which PaperCraft's canvas parses. Drop it for
+# and legacy hsl() with whitespace before its commas, which Scriptographer's canvas parses. Drop it for
 # the color release with the fix.
 color = { git = "https://github.com/lehni/color", rev = "aa7c1de5c92180a9de236c8705259a68620cf632" }
