@@ -81,6 +81,7 @@ Artboard Options forwards the active Artboard tool's Scale Artwork with Artboard
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-10-24 | minor | G6: Scriptographer's workers share their script's own files (`navigator.storage`); shared workers have none; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer's `postMessage()` transfers `ArrayBuffer`s, which are detached; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer has Web Locks (`navigator.locks`), the app's scripts and workers as one origin, and `isSecureContext`; runs their web-platform-tests; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer's `navigator.storage`: `getDirectory()` is each script's own folder next to its `localStorage`, which workers don't get yet, and `estimate()` its usage; estimate unchanged. |
