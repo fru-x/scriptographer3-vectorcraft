@@ -9392,7 +9392,9 @@ name = "vectorcraft-scriptographer"
 version = "0.25.3"
 dependencies = [
  "boa_engine",
+ "brotli 8.0.4",
  "craft-geom",
+ "flate2",
  "getrandom 0.3.4",
  "image",
  "js-sys",
