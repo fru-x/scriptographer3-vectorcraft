@@ -9408,12 +9408,15 @@ dependencies = [
  "v8",
  "vectorcraft-color",
  "vectorcraft-doc",
+ "vectorcraft-effects",
  "vectorcraft-engine",
  "vectorcraft-format",
+ "vectorcraft-plugins",
  "vectorcraft-text",
  "vello_common",
  "vello_cpu",
  "wasm-bindgen",
+ "wat",
  "web-sys",
 ]
 
