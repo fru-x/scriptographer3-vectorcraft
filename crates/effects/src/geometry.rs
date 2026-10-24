@@ -1,7 +1,7 @@
 use super::params::{is_geometry, merged_params};
 use super::{
-    Appearance, AppearanceItem, BezPath, Effect, FillRule, Node, NodeKind, PathData, Rect, StrokeLayer, Value, WarpStyle, distort, stroke, stylize,
-    util, warp,
+    Appearance, AppearanceItem, BezPath, Effect, FillRule, Node, NodeKind, PathData, Rect, StrokeLayer, Value, WarpStyle, distort, script, stroke,
+    stylize, util, warp,
 };
 use std::sync::Arc;
 
@@ -725,6 +725,9 @@ fn builds_within(id: &str) -> bool {
 /// [`apply_one`] whose result may pass `max` when the effect doesn't build within it.
 fn apply_unchecked(id: &str, p: &Value, path: &PathData, b: Rect, ctx: &GeomContext, max: usize) -> PathData {
     use util::{join, num};
+    if script::script_type(id).is_some() {
+        return script::apply(p, path).unwrap_or_else(|| path.clone());
+    }
     match id {
         "distort.freeDistort" => distort::free_distort(path, b, p, max),
         "distort.puckerBloat" => distort::pucker_bloat(path, b, num(p, "amount", 0.0)),
