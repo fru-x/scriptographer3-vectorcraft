@@ -81,6 +81,7 @@ Artboard Options forwards the active Artboard tool's Scale Artwork with Artboard
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-10-24 | minor | G6: Scriptographer's scripts share `SharedWorker`s, one per script and name, as of one origin; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer has `URLPattern` (urlpattern-polyfill), and runs its web-platform-tests; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer has `CompressionStream` and `DecompressionStream` (gzip, deflate, deflate-raw, brotli), and runs their web-platform-tests; estimate unchanged. |
 | 2026-10-24 | minor | G6: Scriptographer's `fetch()` bodies stream as they arrive, and an abort errors the rest; estimate unchanged. |
