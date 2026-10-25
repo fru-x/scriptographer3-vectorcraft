@@ -2556,6 +2556,7 @@ impl Session {
         }
         let circle = self.tool.id() == vectorcraft_tools::curvature_circle::ID;
         if self.in_tool_actions
+            || self.in_background
             || (circle && (self.previewing || self.in_interaction()))
             || (!circle && !self.tool.wants_text() && self.tool.id() != "eyedropper")
         {

@@ -215,6 +215,7 @@ impl Session {
             recovery: Default::default(),
             in_tool_actions: false,
             pending_deselection: false,
+            in_background: false,
             plugin_events: Default::default(),
             plugin_event_frames: false,
             settled_warnings: None,

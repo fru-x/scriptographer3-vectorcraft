@@ -1502,3 +1502,23 @@ fn an_empty_thread_list_changes_nothing() {
     let result = patch(&mut s, &json!({"threads": [[]]})).unwrap();
     assert!(result.get("step").is_none(), "{result}");
 }
+
+/// A patch of a document behind the active one, as a script's timer makes: it's that document's
+/// undo step, and the active document stays active and as it was.
+#[test]
+fn a_document_behind_the_active_one_takes_a_patch() {
+    let (mut s, layer, [a, _, _]) = three_rectangles();
+    let behind = s.active().unwrap().uid;
+    let params = based(json!({"remove": [a]}), &s.execute("document.inspect", &json!({})).unwrap());
+    s.execute("file.new", &json!({})).unwrap();
+    let front = s.active().unwrap().uid;
+    s.execute_in(behind, "document.patch", &params).unwrap();
+    assert_eq!(s.active().unwrap().uid, front, "the active document stays active");
+    assert!(s.active().unwrap().history.undo.is_empty(), "and has no undo step of it");
+    let index = s.documents().iter().position(|d| d.uid == behind).unwrap();
+    assert_eq!(s.documents()[index].history.undo.len(), 4, "three rectangles, and the patch");
+    s.set_active(index);
+    assert_eq!(children(&s, layer).len(), 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(children(&s, layer).len(), 3, "undone in its document");
+}
