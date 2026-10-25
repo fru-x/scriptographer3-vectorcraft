@@ -81,6 +81,7 @@ Artboard Options forwards the active Artboard tool's Scale Artwork with Artboard
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-10-25 | minor | G6: Scriptographer's key listeners can prevent a key's default, the app's shortcut: the keys typed on the canvas wait for the scripts listening for them, in order; estimate unchanged. |
 | 2026-10-25 | minor | G6: Scriptographer asks whether to wait for a script that hasn't finished its work after five seconds, or to stop it, as browsers ask about a page that hangs; estimate unchanged. |
 | 2026-10-25 | minor | G6: Scriptographer's scripts get the keys typed on the canvas as `KeyboardEvent`s on `document`, bubbling up to `window`, while no panel or text field has the keyboard, and listening for them keeps a script running; estimate unchanged. |
 | 2026-10-25 | minor | G6: Scriptographer's scripts work in every open document, each a project of its own, `project` the active one's; the tool script runs once, not once in each document, its palettes and timers go on while another document is active, and a document that closes takes its project; estimate unchanged. |
