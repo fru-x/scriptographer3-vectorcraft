@@ -726,7 +726,7 @@ fn builds_within(id: &str) -> bool {
 fn apply_unchecked(id: &str, p: &Value, path: &PathData, b: Rect, ctx: &GeomContext, max: usize) -> PathData {
     use util::{join, num};
     if script::script_type(id).is_some() {
-        return script::apply(p, path).unwrap_or_else(|| path.clone());
+        return script::apply(id, p, path).unwrap_or_else(|| path.clone());
     }
     match id {
         "distort.freeDistort" => distort::free_distort(path, b, p, max),
