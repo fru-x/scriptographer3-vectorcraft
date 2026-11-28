@@ -30,6 +30,8 @@ const INDENT: f32 = 14.0;
 /// Whether the panel menu has Reload: hidden for now, as the folders are listed again by themselves
 /// when the app comes to the front.
 const SHOW_RELOAD: bool = true;
+/// Whether the keys moved the selection, which the tree then scrolls into view.
+const SCROLL_TO_SELECTION: &str = "scriptographer-scroll-to-selection";
 /// The bottom bars' buttons, 3 points under the line above them and 4 above the panel's edge: the
 /// panel's bottom margin shows 3 of those, the bar has the rest.
 pub(super) const BUTTON: f32 = 24.0;
@@ -96,6 +98,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             });
         });
         let mut clicked = false;
+        let scroll = pstate::<bool>(ui.ctx(), SCROLL_TO_SELECTION);
         let tree = ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::ScrollArea::vertical().id_salt("scriptographer-tree").auto_shrink([false, false]).show(ui, |ui| {
                 let focused = super::key_panel(app) == Some(ID);
@@ -109,6 +112,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                         open: open.contains(&entry.path),
                         running: running.contains(&entry.path),
                         active: active.as_deref() == Some(&entry.path),
+                        scroll: scroll && selected.as_deref() == Some(&entry.path),
                     };
                     let action = row(ui, depth, entry, state);
                     clicked |= action.is_some();
@@ -125,6 +129,9 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                 }
             });
         });
+        if scroll {
+            set_pstate(ui.ctx(), SCROLL_TO_SELECTION, false);
+        }
         super::keyboard_area(app, ui, ID, tree.response.rect, clicked);
     });
     // A script or folder just made is selected, its folders open.
@@ -177,6 +184,7 @@ pub(crate) fn keys(app: &mut VectorcraftApp, ctx: &egui::Context) {
     use egui::{Key, Modifiers};
     let folders = app.ui.scriptographer_folders.clone();
     let mut selected: Option<PathBuf> = pstate(ctx, SELECTED);
+    let before = selected.clone();
     let mut open: BTreeSet<PathBuf> = pstate(ctx, OPEN);
     let rows: Vec<(PathBuf, bool)> = {
         let mut rows = Vec::new();
@@ -226,6 +234,9 @@ pub(crate) fn keys(app: &mut VectorcraftApp, ctx: &egui::Context) {
     {
         command(app, "ui.scriptographerRun", json!({ "path": path.to_string_lossy() }));
     }
+    if selected != before {
+        set_pstate(ctx, SCROLL_TO_SELECTION, true);
+    }
     set_pstate(ctx, SELECTED, selected);
     set_pstate(ctx, OPEN, open);
 }
@@ -266,11 +277,16 @@ struct Row {
     running: bool,
     /// The tool script the Scriptographer Tool button stands for.
     active: bool,
+    /// The keys moved the selection here: the tree scrolls to it.
+    scroll: bool,
 }
 
-fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active }: Row) -> Option<Action> {
+fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active, scroll }: Row) -> Option<Action> {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    if scroll {
+        resp.scroll_to_me(None);
+    }
     if selected {
         ui.painter().rect_filled(rect, 0.0, if focused { t.row_selected } else { t.hover });
     } else if resp.hovered() {
