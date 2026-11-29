@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use scriptographer_runtime::{Engine, PaletteEvent, Runtime};
 use serde_json::{Value, json};
-use vectorcraft_scriptographer::{Engine, PaletteEvent, Runtime};
 
 /// Runs `script` with dialogs answered by `answers`, in turn. Returns the questions and the output.
 fn run<E: Engine>(script: &str, answers: Vec<Value>) -> (Vec<Value>, Vec<String>) {
@@ -348,6 +348,6 @@ macro_rules! engine_tests {
 }
 
 #[cfg(all(feature = "v8", not(target_arch = "wasm32")))]
-engine_tests!(v8, vectorcraft_scriptographer::V8);
+engine_tests!(v8, scriptographer_runtime::V8);
 #[cfg(feature = "boa")]
-engine_tests!(boa, vectorcraft_scriptographer::Boa);
+engine_tests!(boa, scriptographer_runtime::Boa);

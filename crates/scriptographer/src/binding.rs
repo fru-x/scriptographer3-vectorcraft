@@ -12,7 +12,7 @@ use crate::effects;
 use crate::host::{Columns, TYPE_NAMES, definition_json, definition_keys, flags, item_json};
 use crate::text;
 use crate::writeback::{self, Change};
-use crate::{Call, Engine, Error, Runtime, Scope, Value, define_accessor, handle, method, object};
+use crate::{Call, Engine, Error, Runtime, Scope, State, Value, define_accessor, handle, method, object, state, state_mut};
 
 /// The documents a runtime's projects read from, the active one's `uid`, and, once the first
 /// document is bound, the host functions every project's host shares and the size of the views.
@@ -65,23 +65,78 @@ pub struct Patch<H> {
     created: Vec<String>,
 }
 
-impl<E: Engine> Runtime<E> {
+/// A runtime's projects over VectorCraft's documents.
+pub trait Documents<E: Engine> {
+    /// A runtime whose projects can read VectorCraft's documents, and whose scripts' effects are
+    /// VectorCraft's ([`crate::Effects`]).
+    fn with_documents() -> Result<Self, Error>
+    where
+        Self: Sized;
+
     /// Makes the document `uid`, as `doc` and `selection`, the active one: its project becomes
     /// the scope's, made the first time the document is bound, and catches up with it otherwise.
     /// `project.artboards` lists the document's artboards and
     /// `project.activeArtboard` is the active one: VectorCraft's, on top of Paper.js.
-    pub fn bind(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error> {
-        let project = self.host.borrow().binding.get(uid).map(|b| b.project.clone());
+    fn bind(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error>;
+
+    /// Lets go of the document `uid`, which closed: its project is removed, and its items with it.
+    fn unbind(&mut self, uid: u64) -> Result<(), Error>;
+
+    /// The objects selected in `scope`'s project, as the script left them.
+    fn selected_ids(&mut self, scope: &Scope<E::Handle>) -> Result<BTreeSet<NodeId>, Error>;
+
+    /// Takes the changes the projects logged since the last call, as a patch of each document
+    /// that changed, the active one's first.
+    fn take_patches(&mut self) -> Result<Vec<Patch<E::Handle>>, Error>;
+
+    /// Whether a project changed since its changes were last taken ([`Documents::take_patches`]):
+    /// on the web, a script's Promise continuations run after the call into it has returned.
+    #[cfg(target_arch = "wasm32")]
+    fn has_changes(&mut self) -> Result<bool, Error>;
+
+    /// Gives the new items of an applied patch the ids `document.patch` returned, so later changes
+    /// to them replace them instead of adding them again, and makes the patched document the one
+    /// the project reads: what the script changed itself is never reloaded.
+    ///
+    /// The objects the patch left out (`skipped`: a drag in progress changed them, and wins) load
+    /// again from the document, so the script goes on from what the drag made of them. When the
+    /// document changed in other ways too since the project last caught up with it (`behind`: the
+    /// patch was applied later), everything that changed loads again, and so do the new
+    /// definitions, which a failed patch didn't make.
+    fn apply_ids(&mut self, patch: Patch<E::Handle>, result: &Json, doc: Arc<Document>, selection: Selection, behind: bool) -> Result<(), Error>;
+
+    /// Makes artboard `index` of the active document its project's `activeArtboard`.
+    fn set_artboard(&mut self, index: usize);
+
+    /// The active document, as it was when its project last caught up with it.
+    fn document(&self) -> Option<Arc<Document>>;
+
+    /// The active document's project, whose draw handlers draw the overlay
+    /// ([`Runtime::draw_overlay`]).
+    fn active_project(&self) -> Option<E::Handle>;
+}
+
+impl<E: Engine> Documents<E> for Runtime<E> {
+    fn with_documents() -> Result<Self, Error> {
+        let mut runtime = Self::new()?;
+        let natives = crate::script_effects::natives(runtime.engine())?;
+        runtime.add_natives("effects", natives)?;
+        runtime.host().borrow_mut().set_bridge(State::<E::Handle>::default());
+        Ok(runtime)
+    }
+
+    fn bind(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error> {
+        let project = state(&self.host().borrow())?.binding.get(uid).map(|b| b.project.clone());
         let project = match project {
             Some(project) => {
-                self.update(uid, doc, selection)?;
+                update(self, uid, doc, selection)?;
                 project
             }
-            None => self.add_project(scope, uid, doc, selection)?,
+            None => add_project(self, scope, uid, doc, selection)?,
         };
-        self.host.borrow_mut().binding.active = Some(uid);
+        state_mut(&mut self.host().borrow_mut())?.binding.active = Some(uid);
         // Activating emits the projects' `deactivate` and `activate`, so only on a switch:
-        self.engine.with_call(|call| {
+        self.engine().with_call(|call| {
             if !matches!(method(call, &project, "isActive", &[])?, Value::Bool(true)) {
                 method(call, &project, "activate", &[])?;
             }
@@ -89,106 +144,10 @@ impl<E: Engine> Runtime<E> {
         })
     }
 
-    /// A project for the document `uid`: the scope's own for the first document, a new one with a
-    /// view of its size for the others.
-    fn add_project(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<E::Handle, Error> {
-        let selected = selection.objects.clone();
-        let functions = self.host.borrow().binding.functions.clone();
-        let functions = match functions {
-            Some(functions) => functions,
-            None => self.host_functions()?,
-        };
-        let artboards = self.engine.function("artboards", artboards)?;
-        let active_artboard = self.engine.function("activeArtboard", active_artboard)?;
-        let global = self.engine.global()?;
-        let (paper, binding) = (&self.paper, self.host.clone());
-        self.engine.with_call(|call| {
-            let size = binding.borrow().binding.size.clone();
-            let project = match size {
-                Some(size) => {
-                    let size = method(call, &size, "clone", &[])?;
-                    let constructor = object(call, paper, "Project")?;
-                    handle(call.construct(&constructor, &[size])?, "Project")?
-                }
-                None => {
-                    let project = object(call, &scope.0, "project")?;
-                    let view = object(call, &project, "view")?;
-                    binding.borrow_mut().binding.size = Some(object(call, &view, "viewSize")?);
-                    project
-                }
-            };
-            // Each project's host is the functions', with the document's uid, which they read from it:
-            let object_class = object(call, &global, "Object")?;
-            let host = handle(method(call, &object_class, "create", &[Value::Js(functions.clone())])?, "host")?;
-            call.set(&host, "uid", &Value::Number(uid as f64))?;
-            binding.borrow_mut().binding.documents.push(Bound { uid, project: project.clone(), doc, selection, artboard: 0 });
-            call.set(&project, "host", &Value::Js(host))?;
-            define_accessor(call, &global, &project, "artboards", artboards, None)?;
-            define_accessor(call, &global, &project, "activeArtboard", active_artboard, None)?;
-            call.set(&project, "trackChanges", &Value::Bool(true))?;
-            register(call, &project, &selected)?;
-            Ok(project)
-        })
-    }
-
-    /// The host functions the projects' hosts share, and the effects the app draws, which a
-    /// runtime sets up once.
-    fn host_functions(&mut self) -> Result<E::Handle, Error> {
-        let get_children = self.engine.function("getChildren", get_children)?;
-        let get_content = self.engine.function("getContent", get_content)?;
-        let get_bounds = self.engine.function("getBounds", get_bounds)?;
-        let get_definition = self.engine.function("getDefinition", get_definition)?;
-        let get_definition_keys = self.engine.function("getDefinitionKeys", get_definition_keys)?;
-        let get_story = self.engine.function("getStory", get_story)?;
-        let get_image = self.engine.function("getImage", get_image)?;
-        let get_ancestor_keys = self.engine.function("getAncestorKeys", get_ancestor_keys)?;
-        let lay_out = self.engine.function("layOut", lay_out)?;
-        let apply_effect = self.engine.function("apply", apply_effect)?;
-        let paper = &self.paper;
-        let functions = self.engine.with_call(|call| {
-            let rectangle = object(call, paper, "Rectangle")?;
-            let base = object(call, paper, "Base")?;
-            {
-                let host = call.host()?;
-                let mut host = host.borrow_mut();
-                host.rectangle = Some(rectangle);
-                host.base = Some(base);
-            }
-            // The app's geometry effects draw as the app draws them, also those Paper.js has its own for:
-            let effect = object(call, paper, "Effect")?;
-            for (kind, label, defaults) in effects::types() {
-                let parameters = defaults.into_iter().map(|(key, value)| (key, json!({ "value": value }))).collect();
-                let parameters = js_value(call, &Json::Object(parameters))?;
-                let props = call.new_object()?;
-                call.set(&props, "type", &Value::String(kind.into()))?;
-                call.set(&props, "label", &Value::String(label.into()))?;
-                call.set(&props, "parameters", &parameters)?;
-                call.set(&props, "onApply", &Value::Js(apply_effect.clone()))?;
-                call.construct(&effect, &[Value::Js(props)])?;
-            }
-            // Those the scripts define from now on, the app lists while they run:
-            crate::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
-            let functions = call.new_object()?;
-            call.set(&functions, "getChildren", &Value::Js(get_children))?;
-            call.set(&functions, "getContent", &Value::Js(get_content))?;
-            call.set(&functions, "getBounds", &Value::Js(get_bounds))?;
-            call.set(&functions, "getDefinition", &Value::Js(get_definition))?;
-            call.set(&functions, "getDefinitionKeys", &Value::Js(get_definition_keys))?;
-            call.set(&functions, "getStory", &Value::Js(get_story))?;
-            call.set(&functions, "getImage", &Value::Js(get_image))?;
-            call.set(&functions, "getAncestorKeys", &Value::Js(get_ancestor_keys))?;
-            call.set(&functions, "layOut", &Value::Js(lay_out))?;
-            Ok(functions)
-        })?;
-        self.host.borrow_mut().binding.functions = Some(functions.clone());
-        Ok(functions)
-    }
-
-    /// Lets go of the document `uid`, which closed: its project is removed, and its items with it.
-    pub fn unbind(&mut self, uid: u64) -> Result<(), Error> {
+    fn unbind(&mut self, uid: u64) -> Result<(), Error> {
         let bound = {
-            let mut host = self.host.borrow_mut();
-            let binding = &mut host.binding;
+            let mut host = self.host().borrow_mut();
+            let binding = &mut state_mut(&mut host)?.binding;
             if binding.active == Some(uid) {
                 binding.active = None;
             }
@@ -196,33 +155,30 @@ impl<E: Engine> Runtime<E> {
             at.map(|at| binding.documents.remove(at))
         };
         match bound {
-            Some(bound) => self.engine.with_call(|call| method(call, &bound.project, "remove", &[]).map(|_| ())),
+            Some(bound) => self.engine().with_call(|call| method(call, &bound.project, "remove", &[]).map(|_| ())),
             None => Ok(()),
         }
     }
 
-    /// The objects selected in `scope`'s project, as the script left them.
-    pub fn selected_ids(&mut self, scope: &Scope<E::Handle>) -> Result<BTreeSet<NodeId>, Error> {
-        self.engine.with_call(|call| {
+    fn selected_ids(&mut self, scope: &Scope<E::Handle>) -> Result<BTreeSet<NodeId>, Error> {
+        self.engine().with_call(|call| {
             // In one call, as it may be large:
-            let project = object(call, &scope.0, "project")?;
+            let project = object(call, scope.handle(), "project")?;
             let keys = crate::call_bundle(call, "getSelectedKeys", &[Value::Js(project)])?;
             let keys: Vec<f64> = serde_json::from_str(&call.to_string(&keys)?).map_err(|e| Error::Script(format!("reading the selection: {e}")))?;
             Ok(keys.into_iter().map(|key| NodeId(key as u64)).collect())
         })
     }
 
-    /// Takes the changes the projects logged since the last call, as a patch of each document
-    /// that changed, the active one's first.
-    pub fn take_patches(&mut self) -> Result<Vec<Patch<E::Handle>>, Error> {
+    fn take_patches(&mut self) -> Result<Vec<Patch<E::Handle>>, Error> {
         let mut documents: Vec<(u64, E::Handle, Arc<Document>)> = {
-            let host = self.host.borrow();
-            host.binding.documents.iter().map(|b| (b.uid, b.project.clone(), b.doc.clone())).collect()
+            let host = self.host().borrow();
+            state(&host)?.binding.documents.iter().map(|b| (b.uid, b.project.clone(), b.doc.clone())).collect()
         };
-        let active = self.host.borrow().binding.active;
+        let active = state(&self.host().borrow())?.binding.active;
         documents.sort_by_key(|(uid, ..)| Some(*uid) != active);
         // Not borrowed while the write-back calls into the script, which may need the host.
-        self.engine.with_call(|call| {
+        self.engine().with_call(|call| {
             let mut patches = Vec::new();
             for (uid, project, doc) in documents {
                 let changes = handle(method(call, &project, "takeChanges", &[])?, "takeChanges()")?;
@@ -246,12 +202,10 @@ impl<E: Engine> Runtime<E> {
         })
     }
 
-    /// Whether a project changed since its changes were last taken ([`Runtime::take_patches`]):
-    /// on the web, a script's Promise continuations run after the call into it has returned.
     #[cfg(target_arch = "wasm32")]
-    pub fn has_changes(&mut self) -> Result<bool, Error> {
-        let projects: Vec<E::Handle> = self.host.borrow().binding.documents.iter().map(|b| b.project.clone()).collect();
-        self.engine.with_call(|call| {
+    fn has_changes(&mut self) -> Result<bool, Error> {
+        let projects: Vec<E::Handle> = state(&self.host().borrow())?.binding.documents.iter().map(|b| b.project.clone()).collect();
+        self.engine().with_call(|call| {
             for project in &projects {
                 if crate::truthy(&method(call, project, "hasChanges", &[])?) {
                     return Ok(true);
@@ -261,48 +215,12 @@ impl<E: Engine> Runtime<E> {
         })
     }
 
-    /// Brings the project of the document `uid` up to `doc` and `selection`, as they are after
-    /// edits made outside the script: the items of the objects that changed reload from the
-    /// document the next time the script touches them. Objects that didn't change keep their
-    /// items, and so does everything when the document is the one the project already reads.
-    fn update(&mut self, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error> {
-        let selected = selection.objects.clone();
-        let (changes, project) = {
-            let mut host = self.host.borrow_mut();
-            let Some(bound) = host.binding.get_mut(uid) else {
-                return Err(Error::Script(format!("document {uid} is not bound")));
-            };
-            if Arc::ptr_eq(&bound.doc, &doc) && bound.selection == selection {
-                return Ok(());
-            }
-            let changes = Columns::of_changes(&bound.doc, &bound.selection, &doc, &selection);
-            (bound.doc, bound.selection) = (doc, selection);
-            (changes, bound.project.clone())
-        };
-        if changes.is_empty() {
-            return Ok(());
-        }
-        self.engine.with_call(|call| {
-            let columns = columns_object(call, &changes)?;
-            method(call, &project, "invalidate", &[Value::Js(columns)])?;
-            register(call, &project, &selected)
-        })
-    }
-
-    /// Gives the new items of an applied patch the ids `document.patch` returned, so later changes
-    /// to them replace them instead of adding them again, and makes the patched document the one
-    /// the project reads: what the script changed itself is never reloaded.
-    ///
-    /// The objects the patch left out (`skipped`: a drag in progress changed them, and wins) load
-    /// again from the document, so the script goes on from what the drag made of them. When the
-    /// document changed in other ways too since the project last caught up with it (`behind`: the
-    /// patch was applied later), everything that changed loads again, and so do the new
-    /// definitions, which a failed patch didn't make.
-    pub fn apply_ids(&mut self, patch: Patch<E::Handle>, result: &Json, doc: Arc<Document>, selection: Selection, behind: bool) -> Result<(), Error> {
+    fn apply_ids(&mut self, patch: Patch<E::Handle>, result: &Json, doc: Arc<Document>, selection: Selection, behind: bool) -> Result<(), Error> {
         let mut reload = Columns::default();
-        let mut host = self.host.borrow_mut();
+        let mut host = self.host().borrow_mut();
+        let state = state_mut(&mut host)?;
         // A document that closed meanwhile takes nothing:
-        let Some(bound) = host.binding.get_mut(patch.uid) else {
+        let Some(bound) = state.binding.get_mut(patch.uid) else {
             return Ok(());
         };
         if behind {
@@ -328,11 +246,11 @@ impl<E: Engine> Runtime<E> {
         let project = bound.project.clone();
         // What the effects drew of objects the patch left out isn't in the document: they draw again.
         if result["skipped"].as_array().is_some_and(|skipped| !skipped.is_empty()) {
-            host.script_effects.drawn = None;
+            state.script_effects.drawn = None;
         }
         drop(host);
         let ids = result["ids"].as_array().cloned().unwrap_or_default();
-        self.engine.with_call(|call| {
+        self.engine().with_call(|call| {
             for (item, id) in patch.inserted.iter().zip(ids) {
                 if let Some(id) = id.as_f64() {
                     call.set(item, "key", &Value::Number(id))?;
@@ -345,6 +263,155 @@ impl<E: Engine> Runtime<E> {
             Ok(())
         })
     }
+
+    fn set_artboard(&mut self, index: usize) {
+        let mut host = self.host().borrow_mut();
+        let Ok(state) = state_mut(&mut host) else {
+            return;
+        };
+        let binding = &mut state.binding;
+        if let Some(bound) = binding.active.and_then(|uid| binding.get_mut(uid)) {
+            bound.artboard = index;
+        }
+    }
+
+    fn document(&self) -> Option<Arc<Document>> {
+        state(&self.host().borrow()).ok()?.binding.active().map(|b| b.doc.clone())
+    }
+
+    fn active_project(&self) -> Option<E::Handle> {
+        state(&self.host().borrow()).ok()?.binding.active().map(|b| b.project.clone())
+    }
+}
+
+/// A project for the document `uid`: the scope's own for the first document, a new one with a
+/// view of its size for the others.
+fn add_project<E: Engine>(
+    runtime: &mut Runtime<E>,
+    scope: &Scope<E::Handle>,
+    uid: u64,
+    doc: Arc<Document>,
+    selection: Selection,
+) -> Result<E::Handle, Error> {
+    let selected = selection.objects.clone();
+    let functions = state(&runtime.host().borrow())?.binding.functions.clone();
+    let functions = match functions {
+        Some(functions) => functions,
+        None => host_functions(runtime)?,
+    };
+    let artboards = runtime.engine().function("artboards", artboards)?;
+    let active_artboard = runtime.engine().function("activeArtboard", active_artboard)?;
+    let global = runtime.engine().global()?;
+    let (paper, binding) = (runtime.paper().clone(), runtime.host().clone());
+    runtime.engine().with_call(|call| {
+        let size = state(&binding.borrow())?.binding.size.clone();
+        let project = match size {
+            Some(size) => {
+                let size = method(call, &size, "clone", &[])?;
+                let constructor = object(call, &paper, "Project")?;
+                handle(call.construct(&constructor, &[size])?, "Project")?
+            }
+            None => {
+                let project = object(call, scope.handle(), "project")?;
+                let view = object(call, &project, "view")?;
+                state_mut(&mut binding.borrow_mut())?.binding.size = Some(object(call, &view, "viewSize")?);
+                project
+            }
+        };
+        // Each project's host is the functions', with the document's uid, which they read from it:
+        let object_class = object(call, &global, "Object")?;
+        let host = handle(method(call, &object_class, "create", &[Value::Js(functions.clone())])?, "host")?;
+        call.set(&host, "uid", &Value::Number(uid as f64))?;
+        state_mut(&mut binding.borrow_mut())?.binding.documents.push(Bound { uid, project: project.clone(), doc, selection, artboard: 0 });
+        call.set(&project, "host", &Value::Js(host))?;
+        define_accessor(call, &global, &project, "artboards", artboards, None)?;
+        define_accessor(call, &global, &project, "activeArtboard", active_artboard, None)?;
+        call.set(&project, "trackChanges", &Value::Bool(true))?;
+        register(call, &project, &selected)?;
+        Ok(project)
+    })
+}
+
+/// The host functions the projects' hosts share, and the effects the app draws, which a
+/// runtime sets up once.
+fn host_functions<E: Engine>(runtime: &mut Runtime<E>) -> Result<E::Handle, Error> {
+    let get_children = runtime.engine().function("getChildren", get_children)?;
+    let get_content = runtime.engine().function("getContent", get_content)?;
+    let get_bounds = runtime.engine().function("getBounds", get_bounds)?;
+    let get_definition = runtime.engine().function("getDefinition", get_definition)?;
+    let get_definition_keys = runtime.engine().function("getDefinitionKeys", get_definition_keys)?;
+    let get_story = runtime.engine().function("getStory", get_story)?;
+    let get_image = runtime.engine().function("getImage", get_image)?;
+    let get_ancestor_keys = runtime.engine().function("getAncestorKeys", get_ancestor_keys)?;
+    let lay_out = runtime.engine().function("layOut", lay_out)?;
+    let apply_effect = runtime.engine().function("apply", apply_effect)?;
+    let paper = runtime.paper().clone();
+    let functions = runtime.engine().with_call(|call| {
+        let rectangle = object(call, &paper, "Rectangle")?;
+        let base = object(call, &paper, "Base")?;
+        {
+            let host = call.host()?;
+            let mut host = host.borrow_mut();
+            let state = state_mut(&mut host)?;
+            state.rectangle = Some(rectangle);
+            state.base = Some(base);
+        }
+        // The app's geometry effects draw as the app draws them, also those Paper.js has its own for:
+        let effect = object(call, &paper, "Effect")?;
+        for (kind, label, defaults) in effects::types() {
+            let parameters = defaults.into_iter().map(|(key, value)| (key, json!({ "value": value }))).collect();
+            let parameters = js_value(call, &Json::Object(parameters))?;
+            let props = call.new_object()?;
+            call.set(&props, "type", &Value::String(kind.into()))?;
+            call.set(&props, "label", &Value::String(label.into()))?;
+            call.set(&props, "parameters", &parameters)?;
+            call.set(&props, "onApply", &Value::Js(apply_effect.clone()))?;
+            call.construct(&effect, &[Value::Js(props)])?;
+        }
+        // Those the scripts define from now on, the app lists while they run:
+        crate::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
+        let functions = call.new_object()?;
+        call.set(&functions, "getChildren", &Value::Js(get_children))?;
+        call.set(&functions, "getContent", &Value::Js(get_content))?;
+        call.set(&functions, "getBounds", &Value::Js(get_bounds))?;
+        call.set(&functions, "getDefinition", &Value::Js(get_definition))?;
+        call.set(&functions, "getDefinitionKeys", &Value::Js(get_definition_keys))?;
+        call.set(&functions, "getStory", &Value::Js(get_story))?;
+        call.set(&functions, "getImage", &Value::Js(get_image))?;
+        call.set(&functions, "getAncestorKeys", &Value::Js(get_ancestor_keys))?;
+        call.set(&functions, "layOut", &Value::Js(lay_out))?;
+        Ok(functions)
+    })?;
+    state_mut(&mut runtime.host().borrow_mut())?.binding.functions = Some(functions.clone());
+    Ok(functions)
+}
+
+/// Brings the project of the document `uid` up to `doc` and `selection`, as they are after
+/// edits made outside the script: the items of the objects that changed reload from the
+/// document the next time the script touches them. Objects that didn't change keep their
+/// items, and so does everything when the document is the one the project already reads.
+fn update<E: Engine>(runtime: &mut Runtime<E>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error> {
+    let selected = selection.objects.clone();
+    let (changes, project) = {
+        let mut host = runtime.host().borrow_mut();
+        let Some(bound) = state_mut(&mut host)?.binding.get_mut(uid) else {
+            return Err(Error::Script(format!("document {uid} is not bound")));
+        };
+        if Arc::ptr_eq(&bound.doc, &doc) && bound.selection == selection {
+            return Ok(());
+        }
+        let changes = Columns::of_changes(&bound.doc, &bound.selection, &doc, &selection);
+        (bound.doc, bound.selection) = (doc, selection);
+        (changes, bound.project.clone())
+    };
+    if changes.is_empty() {
+        return Ok(());
+    }
+    runtime.engine().with_call(|call| {
+        let columns = columns_object(call, &changes)?;
+        method(call, &project, "invalidate", &[Value::Js(columns)])?;
+        register(call, &project, &selected)
+    })
 }
 
 impl<H> Patch<H> {
@@ -378,24 +445,8 @@ fn key<H>(args: &[Value<H>]) -> Option<NodeId> {
     }
 }
 
-impl<E: Engine> Runtime<E> {
-    /// Makes artboard `index` of the active document its project's `activeArtboard`.
-    pub fn set_artboard(&mut self, index: usize) {
-        let mut host = self.host.borrow_mut();
-        let binding = &mut host.binding;
-        if let Some(bound) = binding.active.and_then(|uid| binding.get_mut(uid)) {
-            bound.artboard = index;
-        }
-    }
-
-    /// The active document, as it was when its project last caught up with it.
-    pub fn document(&self) -> Option<Arc<Document>> {
-        self.host.borrow().binding.active().map(|b| b.doc.clone())
-    }
-}
-
 /// `project.artboards`: the document's artboards, in order, each as `{ name, bounds }`.
-fn artboards<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn artboards<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
     let host = project_host(call, this)?;
     let boards = with_bound(call, &host, |doc, _| doc.artboards.iter().map(|a| (a.name.clone(), a.rect)).collect::<Vec<_>>())?;
     let list = boards.into_iter().map(|(name, rect)| artboard(call, name, rect).map(Value::Js)).collect::<Result<Vec<_>, _>>()?;
@@ -404,10 +455,10 @@ fn artboards<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H
 
 /// `project.activeArtboard`: the active one of `project.artboards` (the first when there is no
 /// such artboard), `null` without artboards.
-fn active_artboard<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
     let host = project_host(call, this)?;
     let uid = bound_uid(call, &host)?;
-    let index = call.host()?.borrow().binding.get(uid).map_or(0, |b| b.artboard);
+    let index = state(&call.host()?.borrow())?.binding.get(uid).map_or(0, |b| b.artboard);
     match with_bound(call, &host, |doc, _| doc.artboards.get(index).or(doc.artboards.first()).map(|a| (a.name.clone(), a.rect)))? {
         Some((name, rect)) => Ok(Value::Js(artboard(call, name, rect)?)),
         None => Ok(Value::Null),
@@ -415,8 +466,8 @@ fn active_artboard<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[V
 }
 
 /// An artboard as scripts see it: `{ name, bounds }`.
-fn artboard<H: Clone>(call: &mut dyn Call<H>, name: String, rect: craft_geom::Rect) -> Result<H, Error> {
-    let rectangle = call.host()?.borrow().rectangle.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
+fn artboard<H: Clone + 'static>(call: &mut dyn Call<H>, name: String, rect: craft_geom::Rect) -> Result<H, Error> {
+    let rectangle = state(&call.host()?.borrow())?.rectangle.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
     let board = call.new_object()?;
     call.set(&board, "name", &Value::String(name))?;
     let args = [rect.x0, rect.y0, rect.width(), rect.height()].map(Value::Number);
@@ -446,16 +497,16 @@ fn bound_uid<H>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<u64, Error> {
 
 /// Runs `f` with the document and selection of the project whose host is `this`, as the host
 /// functions are called.
-fn with_bound<H, R>(call: &mut dyn Call<H>, this: &Value<H>, f: impl FnOnce(&Document, &Selection) -> R) -> Result<R, Error> {
+fn with_bound<H: 'static, R>(call: &mut dyn Call<H>, this: &Value<H>, f: impl FnOnce(&Document, &Selection) -> R) -> Result<R, Error> {
     let uid = bound_uid(call, this)?;
     let host = call.host()?;
     let host = host.borrow();
-    let bound = host.binding.get(uid).ok_or_else(|| Error::Script("the project's document closed".into()))?;
+    let bound = state(&host)?.binding.get(uid).ok_or_else(|| Error::Script("the project's document closed".into()))?;
     Ok(f(&bound.doc, &bound.selection))
 }
 
 /// `source.getChildren(key)`: the records of a container's children, as columns.
-fn get_children<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_children<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let parent = key(args);
     let columns = with_bound(call, this, |doc, selection| Columns::of_children(doc, parent, selection))?.unwrap_or_default();
     Ok(Value::Js(columns_object(call, &columns)?))
@@ -497,7 +548,7 @@ fn columns_object<H: Clone>(call: &mut dyn Call<H>, columns: &Columns) -> Result
 
 /// `source.getContent(key)`: the item's own content as Paper.js JSON; for a frame of a thread, without
 /// its story, which [`get_story`] gives, and with the frames it's `linked` with.
-fn get_content<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_content<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = key(args).ok_or_else(|| Error::Script("getContent: no key".into()))?;
     let json = with_bound(call, this, |doc, selection| {
         doc.node(id).map(|node| {
@@ -519,7 +570,7 @@ fn get_content<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) ->
 
 /// `host.getBounds(key)`: the boxes of the object `key` names, as [`crate::host::boxes`] measures
 /// them, `null` when it has no geometry. Paper.js asks once it needs them.
-fn get_bounds<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_bounds<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = key(args).ok_or_else(|| Error::Script("getBounds: no key".into()))?;
     let boxes = with_bound(call, this, |doc, _| doc.node(id).map(|node| crate::host::boxes(node, &doc.symbol_boxes())))?;
     match boxes.ok_or_else(|| Error::Script(format!("getBounds: no object {id}")))? {
@@ -530,7 +581,7 @@ fn get_bounds<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> 
 
 /// `source.getDefinition(key)`: the definition `key` names as Paper.js JSON, as
 /// [`definition_json`] gives it.
-fn get_definition<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_definition<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let key = match args.first() {
         Some(Value::String(key)) => key.clone(),
         _ => return Err(Error::Script("getDefinition: no key".into())),
@@ -541,7 +592,7 @@ fn get_definition<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>])
 }
 
 /// `source.getDefinitionKeys(class)`: the keys of the document's definitions of the class.
-fn get_definition_keys<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_definition_keys<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let class = match args.first() {
         Some(Value::String(class)) => class.clone(),
         _ => return Err(Error::Script("getDefinitionKeys: no class".into())),
@@ -553,7 +604,7 @@ fn get_definition_keys<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value
 /// `onApply({ art, item })` of the app's geometry effects, with the effect's instance as `this`:
 /// the art drawn with the effect, as the app draws it. The art of an object Paper.js has no class for is the document's object the effect
 /// is on, which scripts can't change. Art the effect leaves as it is comes back as it is.
-fn apply_effect<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn apply_effect<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let (Value::Js(effect), Some(Value::Js(event))) = (this, args.first()) else {
         return Err(Error::Script("onApply: no effect or event".into()));
     };
@@ -581,7 +632,7 @@ fn apply_effect<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value
     })??;
     match output.flatten() {
         Some(output) => {
-            let base = call.host()?.borrow().base.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
+            let base = state(&call.host()?.borrow())?.base.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
             method(call, &base, "importJSON", &[Value::String(output.to_string())])
         }
         None => Ok(Value::Js(art.clone())),
@@ -589,16 +640,16 @@ fn apply_effect<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value
 }
 
 /// Runs `f` with the active document.
-fn with_active<H, R>(call: &mut dyn Call<H>, f: impl FnOnce(&Document) -> R) -> Result<R, Error> {
+fn with_active<H: 'static, R>(call: &mut dyn Call<H>, f: impl FnOnce(&Document) -> R) -> Result<R, Error> {
     let host = call.host()?;
     let host = host.borrow();
-    let bound = host.binding.active().ok_or_else(|| Error::Script("no document is bound".into()))?;
+    let bound = state(&host)?.binding.active().ok_or_else(|| Error::Script("no document is bound".into()))?;
     Ok(f(&bound.doc))
 }
 
 /// `source.getStory(key)`: the story of the thread the frame `key` is in, its runs and paragraphs as
 /// Paper.js JSON, once for all its frames.
-fn get_story<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_story<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = key(args).ok_or_else(|| Error::Script("getStory: no key".into()))?;
     let json = with_bound(call, this, |doc, _| match doc.node(id) {
         Some(node @ Node { kind: NodeKind::Text(t), .. }) => {
@@ -615,7 +666,7 @@ fn get_story<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> R
 
 /// `source.getImage(key)`: the pixels of the image `key` names, in a new canvas of its size, which
 /// Paper.js's `Raster` asks for once a script reads or draws on them.
-fn get_image<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_image<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = key(args).ok_or_else(|| Error::Script("getImage: no key".into()))?;
     let image = with_bound(call, this, |doc, _| match doc.node(id).map(|node| &node.kind) {
         Some(NodeKind::Image(image)) => doc.images.get(&image.key).map(|blob| (blob.bytes.clone(), image.width, image.height)),
@@ -646,7 +697,7 @@ fn get_image<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>
 /// JSON as the script holds it, starting from that text object where there is one, so what
 /// Paper.js has no form for, as text wraps, stays, see Paper.js's `Project#host`. A frame of a
 /// thread holds the whole story, laid out from `start`, where the frame before it ends.
-fn lay_out<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn lay_out<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let start = match args.get(1) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
         _ => 0,
@@ -688,7 +739,7 @@ pub(crate) fn js_value<H: Clone>(call: &mut dyn Call<H>, json: &Json) -> Result<
 }
 
 /// `source.getAncestorKeys(key)`: the keys from the layer down to the item's parent.
-fn get_ancestor_keys<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn get_ancestor_keys<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = key(args).ok_or_else(|| Error::Script("getAncestorKeys: no key".into()))?;
     let mut ancestry = with_bound(call, this, |doc, _| doc.ancestry(id))?.unwrap_or_default();
     ancestry.pop();

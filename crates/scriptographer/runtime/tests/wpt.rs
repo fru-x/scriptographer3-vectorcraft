@@ -56,7 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use vectorcraft_scriptographer::{Runtime, V8};
+use scriptographer_runtime::{Runtime, V8};
 
 /// Reports each test's result, and the harness's, as JSON lines on the console.
 const REPORTER: &str = "add_completion_callback(function (tests, status) {\n\
@@ -96,7 +96,7 @@ struct Harness {
 
 #[test]
 fn web_platform_tests() {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/wpt");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../corpus/wpt");
     if !corpus.join("LICENSE.md").exists() {
         eprintln!("skipped: no WPT corpus (cargo xtask corpus --wpt)");
         return;
@@ -275,7 +275,7 @@ fn run(harness: &Harness, file: &Path) -> Vec<(String, String, String)> {
     let source = format!("{location}\n;\n{}\n;\n{REPORTER}\n;\n{}", harness.testharness, scripts(harness, file));
     let mut runtime = Runtime::<V8>::new().unwrap();
     // At the test's path, so the workers it starts are found next to it:
-    runtime.set_script(&vectorcraft_scriptographer::Setup { file: Some(file.to_string_lossy().into_owned()), ..Default::default() }).unwrap();
+    runtime.set_script(&scriptographer_runtime::Setup { file: Some(file.to_string_lossy().into_owned()), ..Default::default() }).unwrap();
     let interrupt = runtime.interrupt().unwrap();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {

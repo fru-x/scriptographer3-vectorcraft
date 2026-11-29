@@ -43,18 +43,14 @@ impl Overlay {
 }
 
 impl<E: Engine> Runtime<E> {
-    /// What the draw handlers of the active document's project draw for `view`; none when nothing
-    /// there draws.
-    pub fn draw_overlay(&mut self, view: View) -> Result<Option<Overlay>, Error> {
-        let Some(project) = self.host.borrow().binding.active().map(|b| b.project.clone()) else {
-            return Ok(None);
-        };
+    /// What the draw handlers of `project` draw for `view`; none when nothing there draws.
+    pub fn draw_overlay(&mut self, project: &E::Handle, view: View) -> Result<Option<Overlay>, Error> {
         let paper = &self.paper;
         self.engine.with_call(|call| {
             let constructor = object(call, paper, "Matrix")?;
             let matrix = call.construct(&constructor, &view.matrix.map(Value::Number))?;
             let size = [view.width, view.height, view.pixel_ratio].map(Value::Number);
-            let drawn = call_bundle(call, "drawOverlay", &[&[Value::Js(project), matrix][..], &size].concat())?;
+            let drawn = call_bundle(call, "drawOverlay", &[&[Value::Js(project.clone()), matrix][..], &size].concat())?;
             if matches!(drawn, Value::Null | Value::Undefined) {
                 return Ok(None);
             }
