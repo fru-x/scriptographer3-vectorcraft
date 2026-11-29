@@ -26,19 +26,19 @@ pub type Interrupt = Box<dyn Fn() + Send + Sync>;
 /// What stops a script on another thread: nothing while its runtime is made, then the runtime's
 /// [`Interrupt`]. Asked to stop before then, it stops as it starts.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) enum Stop {
+pub enum Stop {
     Starting { asked: bool },
     Running(Interrupt),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Stop {
-    pub(crate) fn new() -> std::sync::Arc<std::sync::Mutex<Self>> {
+    pub fn new() -> std::sync::Arc<std::sync::Mutex<Self>> {
         std::sync::Arc::new(std::sync::Mutex::new(Self::Starting { asked: false }))
     }
 
     /// Stops what the script runs now, or the script as it starts.
-    pub(crate) fn stop(slot: &std::sync::Mutex<Self>) {
+    pub fn stop(slot: &std::sync::Mutex<Self>) {
         match &mut *slot.lock().unwrap_or_else(|e| e.into_inner()) {
             Self::Running(interrupt) => interrupt(),
             Self::Starting { asked } => *asked = true,
@@ -47,7 +47,7 @@ impl Stop {
 
     /// Gives `slot` the runtime's `interrupt` (none where the engine has none): whether it was
     /// asked to stop already, which it then does.
-    pub(crate) fn started(slot: &std::sync::Mutex<Self>, interrupt: Option<Interrupt>) -> bool {
+    pub fn started(slot: &std::sync::Mutex<Self>, interrupt: Option<Interrupt>) -> bool {
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
         let asked = matches!(*slot, Self::Starting { asked: true });
         if let Some(interrupt) = interrupt {
@@ -112,7 +112,7 @@ pub trait Call<H> {
 /// A JavaScript engine with one realm (global object) for scripts.
 pub trait Engine: Sized + 'static {
     /// A handle to a value that stays in the engine.
-    type Handle: Clone;
+    type Handle: Clone + 'static;
 
     /// Creates the engine, its realm set up by `prelude`. Host functions reach `host` through
     /// [`Call::host`]. A process passes the same `prelude` every time, and it makes no host

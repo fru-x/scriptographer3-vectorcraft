@@ -20,7 +20,7 @@ pub type Ask = Box<dyn FnMut(Json) -> Result<Json, Error>>;
 
 /// What the dialogs use of the script's realm.
 #[derive(Clone)]
-pub(crate) struct Globals<H> {
+pub struct Globals<H> {
     json: H,
     #[cfg(target_arch = "wasm32")]
     promise: H,
@@ -143,14 +143,14 @@ impl<E: Engine> Runtime<E> {
     }
 }
 
-pub(crate) fn globals<H: Clone>(call: &mut dyn Call<H>) -> Result<Globals<H>, Error> {
+pub fn globals<H: Clone>(call: &mut dyn Call<H>) -> Result<Globals<H>, Error> {
     let host = call.host()?;
     let host = host.borrow();
     host.dialog_globals.clone().ok_or_else(|| Error::Script("Dialog is not set up".into()))
 }
 
 /// `value` as JSON, through `JSON.stringify()`: functions and what JSON can't hold drop out.
-pub(crate) fn to_json<H: Clone>(call: &mut dyn Call<H>, globals: &Globals<H>, value: &Value<H>) -> Result<Json, Error> {
+pub fn to_json<H: Clone>(call: &mut dyn Call<H>, globals: &Globals<H>, value: &Value<H>) -> Result<Json, Error> {
     Ok(match value {
         Value::Undefined | Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
@@ -166,7 +166,7 @@ pub(crate) fn to_json<H: Clone>(call: &mut dyn Call<H>, globals: &Globals<H>, va
 }
 
 /// `json` as a script value, through `JSON.parse()` for arrays and objects.
-pub(crate) fn from_json<H: Clone>(call: &mut dyn Call<H>, globals: &Globals<H>, json: &Json) -> Result<Value<H>, Error> {
+pub fn from_json<H: Clone>(call: &mut dyn Call<H>, globals: &Globals<H>, json: &Json) -> Result<Value<H>, Error> {
     Ok(match json {
         Json::Null => Value::Null,
         Json::Bool(b) => Value::Bool(*b),
