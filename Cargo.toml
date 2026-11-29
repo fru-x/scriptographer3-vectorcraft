@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
-default-members = ["crates/*", "apps/vectorcraft", "apps/vectorcraft-cli", "xtask"]
+members = ["crates/*", "crates/scriptographer/runtime", "apps/*", "xtask"]
+default-members = ["crates/*", "crates/scriptographer/runtime", "apps/vectorcraft", "apps/vectorcraft-cli", "xtask"]
 
 [workspace.package]
 version = "0.25.3"
@@ -105,6 +105,7 @@ vectorcraft-apischema = { path = "crates/apischema" }
 # The bounded reader of a native file's embedded preview.
 vectorcraft-quicklook = { path = "crates/quicklook" }
 vectorcraft-scriptographer = { path = "crates/scriptographer" }
+scriptographer-runtime = { path = "crates/scriptographer/runtime", default-features = false }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }

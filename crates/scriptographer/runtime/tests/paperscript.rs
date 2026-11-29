@@ -2,8 +2,8 @@
 
 //! The same tests for every engine, through [`Runtime`].
 
+use scriptographer_runtime::{Engine, Runtime, Setup};
 use serde_json::Value;
-use vectorcraft_scriptographer::{Engine, Runtime, Setup};
 
 fn runs_paperscript_with_console_and_paper_globals<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
@@ -241,7 +241,7 @@ fn script_errors_show_the_scripts_own_frames() {
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("failing.js");
     let url = format!("file://{}", file.display());
-    let mut runtime = Runtime::<vectorcraft_scriptographer::V8>::new().unwrap();
+    let mut runtime = Runtime::<scriptographer_runtime::V8>::new().unwrap();
     runtime.set_script(&Setup { file: Some(file.to_string_lossy().into()), ..Setup::default() }).unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     // Through Paper.js, whose frames sit between the script's:
@@ -263,7 +263,7 @@ fn script_errors_show_the_scripts_own_frames() {
 #[cfg(all(feature = "v8", not(target_arch = "wasm32")))]
 #[test]
 fn scripts_run_webassembly() {
-    let mut runtime = Runtime::<vectorcraft_scriptographer::V8>::new().unwrap();
+    let mut runtime = Runtime::<scriptographer_runtime::V8>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     // A module exporting `answer()`, which returns 42.
     let script = "const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119, 101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11])\n\
@@ -351,7 +351,7 @@ fn scripts_have_a_dom<E: Engine>() {
 /// A key typed on the canvas goes to the script's `document` and bubbles up to its `window`, which
 /// is the global object's events, with `onkeydown` too, as in a browser.
 fn keys_reach_the_document_and_the_window<E: Engine>() {
-    use vectorcraft_scriptographer::{Key, Modifiers};
+    use scriptographer_runtime::{Key, Modifiers};
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     let key = |down| Key { down, key: "A".into(), code: "KeyA".into(), repeat: false, modifiers: Modifiers { shift: true, ..Default::default() } };
@@ -393,7 +393,7 @@ fn keys_reach_the_document_and_the_window<E: Engine>() {
 /// A `once` key listener keeps a script running until its key comes, one with a signal until the
 /// signal aborts, and removing a listener takes the one with the same capture only.
 fn key_listeners_keep_a_script_running_as_long_as_they_listen<E: Engine>() {
-    use vectorcraft_scriptographer::{Key, Modifiers};
+    use scriptographer_runtime::{Key, Modifiers};
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     let key = Key { down: true, key: "a".into(), code: "KeyA".into(), repeat: false, modifiers: Modifiers::default() };
@@ -2435,7 +2435,7 @@ fn endless_workers_stop_with_their_script() {
         file
     };
     let (dropped, terminated) = (counter("dropped"), counter("terminated"));
-    let mut runtime = Runtime::<vectorcraft_scriptographer::V8>::new().unwrap();
+    let mut runtime = Runtime::<scriptographer_runtime::V8>::new().unwrap();
     runtime.set_script(&Setup { file: Some(folder.join("script.js").to_string_lossy().into_owned()), ..Setup::default() }).unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     runtime.execute(&scope, "new Worker('dropped.js')\nnew Worker('terminated.js').terminate()").unwrap();
@@ -2545,7 +2545,7 @@ fn closed_ports_and_terminated_workers_hear_no_more<E: Engine>() {
 fn font_faces_give_canvases_fonts_by_the_scripts_names<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
-    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/SourceSerif4-Regular.ttf");
+    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/fonts/SourceSerif4-Regular.ttf");
     runtime
         .execute(
             &scope,
@@ -2607,7 +2607,7 @@ fn font_sets_match_the_families_of_a_font<E: Engine>() {
 fn canvas_text_is_placed_by_its_anchor<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
-    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/SourceSerif4-Regular.ttf");
+    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/fonts/SourceSerif4-Regular.ttf");
     runtime
         .execute(
             &scope,
@@ -3230,6 +3230,6 @@ macro_rules! engine_tests {
 }
 
 #[cfg(feature = "boa")]
-engine_tests!(boa, vectorcraft_scriptographer::Boa);
+engine_tests!(boa, scriptographer_runtime::Boa);
 #[cfg(all(feature = "v8", not(target_arch = "wasm32")))]
-engine_tests!(v8, vectorcraft_scriptographer::V8);
+engine_tests!(v8, scriptographer_runtime::V8);

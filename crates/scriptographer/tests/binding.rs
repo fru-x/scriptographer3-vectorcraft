@@ -11,7 +11,7 @@ use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPai
 use vectorcraft_doc::{LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
-use vectorcraft_scriptographer::{Engine, Runtime};
+use vectorcraft_scriptographer::{Documents, Engine, Runtime};
 
 /// A session with one layer holding two rectangles, a (bottom) and b.
 fn document() -> (Session, NodeId, NodeId) {
@@ -27,7 +27,7 @@ fn document() -> (Session, NodeId, NodeId) {
 fn run<E: Engine>(s: &mut Session, script: &str) -> Vec<String> {
     let st = s.active().unwrap();
     let (doc, selection) = (st.doc.clone(), st.selection.clone());
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, doc, selection).unwrap();
     runtime.execute(&scope, script).unwrap();
@@ -106,7 +106,7 @@ fn style_changes_keep_the_geometry<E: Engine>() {
 fn an_item_the_document_cant_hold_is_left_out<E: Engine>() {
     let (mut s, a, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let turn = |s: &mut Session, runtime: &mut Runtime<E>, script: &str| {
         let st = s.active().unwrap();
@@ -134,7 +134,7 @@ fn an_item_the_document_cant_hold_is_left_out<E: Engine>() {
 fn new_items_go_in_their_places<E: Engine>() {
     let (mut s, a, b) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     // Each turn's children, by name, and whether its patch listed them whole:
@@ -220,7 +220,7 @@ fn new_shapes_are_live_shapes<E: Engine>() {
 fn shapes_change_as_scripts_change_them<E: Engine>() {
     let (mut s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     for script in [
@@ -302,7 +302,7 @@ fn untouched_scripts_change_nothing<E: Engine>() {
 fn on_frame_keeps_changing_the_document<E: Engine>() {
     let (mut s, a, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "var item = project.activeLayer.firstChild\nfunction onFrame(event) { item.position += [10, 0] }").unwrap();
@@ -316,7 +316,7 @@ fn on_frame_keeps_changing_the_document<E: Engine>() {
 fn scripts_without_on_frame_stop<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "project.activeLayer.firstChild.position += [10, 0]").unwrap();
@@ -340,7 +340,7 @@ fn frame<E: Engine>(s: &mut Session, runtime: &mut Runtime<E>, scope: &vectorcra
 fn edits_made_while_a_script_runs_stay<E: Engine>() {
     let (mut s, a, b) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -370,7 +370,7 @@ fn a_late_patch_leaves_what_changed_meanwhile<E: Engine>() {
     let (mut s, a, b) = document();
     let st = s.active().unwrap();
     let base = st.doc.clone();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, base.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "var a = project.activeLayer.firstChild\nconsole.log(a.nextSibling.segments[0].point.x)\na.position += [10, 0]").unwrap();
@@ -393,7 +393,7 @@ fn selection_goes_both_ways<E: Engine>() {
     let (mut s, a, b) = document();
     s.execute("select.set", &json!({"ids": [a.0]})).unwrap();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "console.log(project.selectedItems.length, project.selectedItems[0].key)").unwrap();
@@ -406,7 +406,7 @@ fn selection_goes_both_ways<E: Engine>() {
 fn the_apps_selection_reaches_the_script<E: Engine>() {
     let (mut s, a, b) = document();
     s.execute("select.set", &json!({"ids": [a.0]})).unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let mut selected = |s: &Session| {
         let st = s.active().unwrap();
@@ -431,7 +431,7 @@ fn artboards_and_the_active_one<E: Engine>() {
     let (mut s, _, _) = document();
     s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.set_artboard(1);
@@ -452,7 +452,7 @@ fn tool_scripts_get_pointer_events<E: Engine>() {
     use vectorcraft_scriptographer::{Modifiers, MouseEvent};
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -489,7 +489,7 @@ fn a_held_mouse_drags_at_the_event_interval<E: Engine>() {
     use vectorcraft_scriptographer::{Modifiers, MouseEvent};
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "tool.eventInterval = 10\nfunction onMouseDrag(event) { console.log('drag', event.point.x, event.count) }").unwrap();
@@ -505,7 +505,7 @@ fn tool_scripts_get_key_events<E: Engine>() {
     use vectorcraft_scriptographer::Modifiers;
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -526,7 +526,7 @@ fn tool_scripts_get_key_events<E: Engine>() {
 fn scripts_without_handlers_have_no_tool<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "console.log(project.activeLayer.children.length)").unwrap();
@@ -538,7 +538,7 @@ fn scripts_without_handlers_have_no_tool<E: Engine>() {
 fn edits_to_objects_a_script_made_reach_it<E: Engine>() {
     let (mut s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -561,7 +561,7 @@ fn edits_to_objects_a_script_made_reach_it<E: Engine>() {
 fn items_moved_into_a_new_group<E: Engine>() {
     let (mut s, a, b) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     let write_back = |s: &mut Session, runtime: &mut Runtime<E>| {
@@ -735,7 +735,7 @@ fn changed_patterns_reload<E: Engine>() {
     let (mut s, a, b) = document();
     patterns(&mut s, a, b);
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "globalThis.pattern = project.activeLayer.firstChild.fillColor.pattern").unwrap();
@@ -969,7 +969,7 @@ fn lists_definitions<E: Engine>() {
 fn failed_new_definitions_reload<E: Engine>() {
     let (s, ..) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -1160,7 +1160,7 @@ fn data_goes_both_ways<E: Engine>() {
 fn changes_the_document_cant_keep_change_nothing<E: Engine>() {
     let (s, a, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, &format!("project.getItemByKey({}).strokeProfile = [{{ offset: 10, width: 2 }}]", a.0)).unwrap();
@@ -1186,7 +1186,7 @@ fn changed_symbols_reload<E: Engine>() {
     let (mut s, a, _) = document();
     let (first, _) = symbols(&mut s, a);
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, &format!("globalThis.first = project.getItemByKey({})\nglobalThis.definition = first.definition", first.0)).unwrap();
@@ -1211,7 +1211,7 @@ fn each_document_is_a_project<E: Engine>() {
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1250,7 +1250,7 @@ fn a_switch_tells_the_projects<E: Engine>() {
     let (mut s, _, _) = document();
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1281,7 +1281,7 @@ fn items_move_between_documents<E: Engine>() {
     s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
     let before = s.documents()[1].doc.layers[0].children().unwrap().clone();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1328,7 +1328,7 @@ fn rasters_go_in_once_their_images_load<E: Engine>() {
         stream.write_all(&png).unwrap();
     });
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, &format!("new Raster('{address}/photo.png', [100, 50])")).unwrap();
@@ -1359,7 +1359,7 @@ fn images_move_between_documents<E: Engine>() {
     let (bounds, before) = (node(&s, id).geometric_bounds().unwrap(), pixels(&s, id));
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1389,7 +1389,7 @@ fn separate_moves_take_separate_copies<E: Engine>() {
     let (first, second) = symbols(&mut s, a);
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [one, two] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1426,7 +1426,7 @@ fn moved_items_take_their_symbols_along<E: Engine>() {
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [one, two] = [0, 1].map(|i| s.documents()[i].uid);
     let symbol_before = s.documents()[0].doc.symbol("Box").unwrap().clone();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1477,7 +1477,7 @@ fn copies_take_their_symbols_along_and_host_items_stay<E: Engine>() {
     let blend = NodeId(s.execute("object.blend.make", &json!({})).unwrap()["id"].as_u64().unwrap());
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [one, two] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1517,7 +1517,7 @@ fn every_switch_reaches_the_project_class<E: Engine>() {
     let (mut s, _, _) = document();
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1541,7 +1541,7 @@ fn a_closed_documents_project_goes<E: Engine>() {
     let (mut s, _, _) = document();
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     for uid in [first, second] {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -1562,7 +1562,7 @@ fn a_closed_documents_project_goes<E: Engine>() {
 fn later_changes_leave_nothing_running<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "setTimeout(() => project.activeLayer.firstChild.fillColor = 'red', 20)").unwrap();
@@ -1570,6 +1570,12 @@ fn later_changes_leave_nothing_running<E: Engine>() {
     runtime.run_timers(17.0).unwrap();
     runtime.run_timers(20.0).unwrap();
     assert!(!runtime.is_running());
+}
+
+/// What the active document's draw handlers draw for `view`.
+fn draw_overlay<E: Engine>(runtime: &mut Runtime<E>, view: View) -> Option<Overlay> {
+    let project = runtime.active_project().unwrap();
+    runtime.draw_overlay(&project, view).unwrap()
 }
 
 /// The red in an overlay at the device pixel (x, y).
@@ -1584,23 +1590,23 @@ fn red(overlay: &Overlay, x: usize, y: usize) -> u8 {
 fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     // Zoomed to 200%, on a screen of two device pixels per point:
     let view = View { width: 200.0, height: 100.0, pixel_ratio: 2.0, matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] };
-    assert!(runtime.draw_overlay(view).unwrap().is_none());
+    assert!(draw_overlay(&mut runtime, view).is_none());
     let mark = "event => { event.context.fillStyle = 'red'; const { x, y } = event.item.bounds; event.context.fillRect(x, y, 4, 4) }";
     runtime.execute(&scope, &format!("project.activeLayer.firstChild.onDraw = {mark}")).unwrap();
-    let overlay = runtime.draw_overlay(view).unwrap().unwrap();
+    let overlay = draw_overlay(&mut runtime, view).unwrap();
     assert_eq!((overlay.width(), overlay.height()), (400, 200));
     // a, at (10, 10), is at (40, 40) in device pixels; b, at (50, 10), has no handler:
     assert_eq!((red(&overlay, 44, 44), red(&overlay, 36, 44), red(&overlay, 204, 44)), (255, 0, 0));
     runtime.execute(&scope, &format!("project.activeLayer.firstChild.onDraw = null; Path.prototype.onDraw = {mark}")).unwrap();
-    let overlay = runtime.draw_overlay(view).unwrap().unwrap();
+    let overlay = draw_overlay(&mut runtime, view).unwrap();
     assert_eq!((red(&overlay, 44, 44), red(&overlay, 204, 44)), (255, 255));
     runtime.execute(&scope, "Path.prototype.onDraw = null").unwrap();
-    assert!(runtime.draw_overlay(view).unwrap().is_none());
+    assert!(draw_overlay(&mut runtime, view).is_none());
 }
 
 /// `onDrawSelection` draws for the selected items only, with the view's matrix, and the
@@ -1608,7 +1614,7 @@ fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
 fn draw_selection_handlers_draw_the_selected_items<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     let view = View { width: 200.0, height: 100.0, pixel_ratio: 1.0, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
@@ -1623,9 +1629,9 @@ fn draw_selection_handlers_draw_the_selected_items<E: Engine>() {
             project.deselectAll()",
         )
         .unwrap();
-    assert!(runtime.draw_overlay(view).unwrap().is_none());
+    assert!(draw_overlay(&mut runtime, view).is_none());
     runtime.execute(&scope, "project.activeLayer.lastChild.selected = true").unwrap();
-    let overlay = runtime.draw_overlay(view).unwrap().unwrap();
+    let overlay = draw_overlay(&mut runtime, view).unwrap();
     // b's center is (65, 20), a's (25, 20); b's corner, where a selection draws a handle, stays clear:
     assert_eq!((red(&overlay, 65, 20), red(&overlay, 25, 20), red(&overlay, 50, 10)), (255, 0, 0));
 }

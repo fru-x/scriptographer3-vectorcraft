@@ -12,9 +12,9 @@ fn main() {
     let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let option = |name: &str| {
         println!("cargo::rerun-if-env-changed={name}");
-        std::env::var_os(name).filter(|path| !path.is_empty()).map(PathBuf::from).map(|path| crate_dir.join("../..").join(path))
+        std::env::var_os(name).filter(|path| !path.is_empty()).map(PathBuf::from).map(|path| crate_dir.join("../../..").join(path))
     };
-    let core = option("SCRIPTOGRAPHER_CORE").unwrap_or_else(|| crate_dir.join("core"));
+    let core = option("SCRIPTOGRAPHER_CORE").unwrap_or_else(|| crate_dir.join("../core"));
     let paper = option("SCRIPTOGRAPHER_PAPER_JS").unwrap_or_else(|| core.join("vendor/paper-hosted.js"));
     for path in [&core.join("dist/scriptographer.js"), &paper] {
         if !path.is_file() {

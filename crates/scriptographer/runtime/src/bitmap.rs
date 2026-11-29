@@ -107,7 +107,7 @@ pub(crate) fn pixels<H: Clone>(call: &mut dyn Call<H>, source: &Value<H>) -> Res
 }
 
 /// The image in `bytes`, in any format the app reads, within the size a canvas may have.
-pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(SIDE as u32);

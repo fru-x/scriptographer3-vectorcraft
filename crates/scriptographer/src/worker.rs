@@ -15,7 +15,7 @@ use serde_json::Value as Json;
 use vectorcraft_doc::{Document, NodeId, Selection};
 
 use crate::overlay::{Overlay, View};
-use crate::{Engine, Error, Key, Modifiers, MouseEvent, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Setup};
+use crate::{Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Setup};
 
 /// What the app asks a worker to do.
 pub enum Request {
@@ -81,7 +81,7 @@ pub enum Reply {
     /// app answers with [`Request::Applied`]), and the objects selected in its project before and
     /// after. `effects` when it's what the script's effects drew of objects whose input changed,
     /// which belongs to the newest undo step, the edit that changed it
-    /// ([`crate::Runtime::effect_outputs`]).
+    /// ([`crate::Effects::effect_outputs`]).
     Changes { uid: u64, patch: Option<Json>, base: Arc<Document>, before: BTreeSet<NodeId>, selected: BTreeSet<NodeId>, effects: bool },
     /// The script's answer to a [`Work::DocumentKey`], before its `Done`: whether a listener
     /// prevented the key's default (`false` when one threw).
@@ -122,7 +122,7 @@ struct Script<E: Engine> {
 impl<E: Engine> Script<E> {
     /// A runtime whose view has the given size, for the script `setup` describes.
     fn new(size: (f64, f64), setup: &Setup) -> Result<Self, Error> {
-        let mut runtime = Runtime::<E>::new()?;
+        let mut runtime = Runtime::<E>::with_documents()?;
         runtime.set_script(setup)?;
         let scope = runtime.create_scope(size.0, size.1)?;
         Ok(Self { runtime, scope, pending: Default::default(), styles: Vec::new(), overlay: None })
@@ -212,7 +212,12 @@ impl<E: Engine> Script<E> {
         };
         let changes = changes.map(|changes| replies.extend(changes));
         // The handlers draw the project as the script left it, its changes included:
-        let drawn = view.map_or(Ok(None), |view| self.runtime.draw_overlay(view)).map(|overlay| self.overlay = overlay);
+        let project = self.runtime.active_project();
+        let drawn = match (view, project) {
+            (Some(view), Some(project)) => self.runtime.draw_overlay(&project, view),
+            _ => Ok(None),
+        };
+        let drawn = drawn.map(|overlay| self.overlay = overlay);
         replies.extend(prevented.map(|prevented| Reply::Key { prevented }));
         replies.push(self.done(result.and(changes).and(drawn).err().map(|e| e.to_string())));
         replies
