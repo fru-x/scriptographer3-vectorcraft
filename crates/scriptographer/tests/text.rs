@@ -7,7 +7,7 @@
 use craft_geom::Point;
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientKind, GradientPaint, GradientStop, Paint};
-use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TextObject};
+use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TabAlign, TextObject};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::host::{Columns, flags as host_flags};
 use vectorcraft_scriptographer::{Engine, Runtime};
@@ -331,12 +331,12 @@ fn many_runs_write_back_in_proportion() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let id = s.execute("text.create", &json!({"x": 10, "y": 50, "text": "x".repeat(runs), "size": 12})).unwrap()["id"].clone();
-        run::<E>(&mut s, &format!("var t = project.getItemByKey({id})\nfor (var i = 0; i < {runs}; i += 2) t.range(i, i + 1).fillColor = 'red'"));
+        run::<E>(&mut s, &format!("var t = project.getItemByKey({id})\nfor (var i = 0; i < {runs}; i += 2) t.getRange(i, i + 1).fillColor = 'red'"));
         let st = s.active().unwrap();
         let mut runtime = Runtime::<E>::new().unwrap();
         let scope = runtime.create_scope(400.0, 300.0).unwrap();
         runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
-        runtime.execute(&scope, &format!("project.getItemByKey({id}).range(1, 2).fillColor = 'blue'")).unwrap();
+        runtime.execute(&scope, &format!("project.getItemByKey({id}).getRange(1, 2).fillColor = 'blue'")).unwrap();
         let start = std::time::Instant::now();
         assert_eq!(runtime.take_patches().unwrap().len(), 1);
         start.elapsed().as_secs_f64()
@@ -347,7 +347,7 @@ fn many_runs_write_back_in_proportion() {
 
 fn ranges_style_runs<E: Engine>() {
     let (mut s, _, point, _) = document();
-    run::<E>(&mut s, &format!("var range = project.getItemByKey({}).range(0, 5)\n range.fontSize = 40\n range.fillColor = 'red'", point.0));
+    run::<E>(&mut s, &format!("var range = project.getItemByKey({}).getRange(0, 5)\n range.fontSize = 40\n range.fillColor = 'red'", point.0));
     let runs = text(&s, point).runs;
     let sizes: Vec<(String, f64)> = runs.iter().map(|r| (r.text.clone(), r.style.size)).collect();
     assert_eq!(sizes, [("Hello".to_owned(), 40.0), (" world".to_owned(), 24.0)]);
@@ -379,7 +379,7 @@ fn a_stroke_painted_first_goes_under_the_characters<E: Engine>() {
     assert_eq!((under(&s), text(&s, point).plain_text()), (Some((black.clone(), 4.0)), "Hello there".to_owned()));
 
     // Different strokes can't go under the characters together: they stay theirs, painted last.
-    run::<E>(&mut s, &format!("{item}t.range(0, 5).strokeColor = 'red'"));
+    run::<E>(&mut s, &format!("{item}t.getRange(0, 5).strokeColor = 'red'"));
     assert_eq!(under(&s), None);
     let strokes: Vec<bool> = text(&s, point).runs.iter().map(|r| r.style.stroke == black).collect();
     assert_eq!(strokes, [false, true], "red, then black");
@@ -391,7 +391,7 @@ fn a_stroke_painted_first_goes_under_the_characters<E: Engine>() {
     assert!(text(&s, point).runs.iter().all(|r| r.style.stroke == black && r.style.stroke_width == 4.0), "the stroke is the characters' again");
 
     // Under some characters only, it would outline the others too.
-    run::<E>(&mut s, &format!("{item}t.range(0, 5).paintOrder = 'stroke'"));
+    run::<E>(&mut s, &format!("{item}t.getRange(0, 5).paintOrder = 'stroke'"));
     assert_eq!(under(&s), None);
     assert!(text(&s, point).runs.iter().all(|r| r.style.stroke == black), "the characters keep their stroke");
 }
@@ -406,18 +406,98 @@ fn area_options_go_back<E: Engine>() {
     assert_eq!(text(&s, area).area.columns, 1, "back to one column");
 }
 
-/// A script's composer is `line` or `paragraph`: the paragraph's composer breaks lines one at a
-/// time or over the whole paragraph, and a change keeps it Standard (not shaping complex scripts)
-/// or not.
+/// A script's `lineWrap` is the paragraph's composer: `normal` breaks lines one at a time,
+/// `paragraph` over the whole paragraph, and a change keeps it Standard (not shaping complex
+/// scripts) or not.
 fn the_composer_keeps_its_family<E: Engine>() {
     let (mut s, _, _, area) = document();
     s.execute("text.setFormat", &json!({"ids": [area.0], "composer": "standardEveryLine"})).unwrap();
     let output = run::<E>(
         &mut s,
-        &format!("var area = project.getItemByKey({})\n console.log(area.paragraphs[0].composer)\n area.paragraphs[0].composer = 'line'", area.0),
+        &format!("var area = project.getItemByKey({})\n console.log(area.paragraphs[0].lineWrap)\n area.paragraphs[0].lineWrap = 'normal'", area.0),
     );
     assert_eq!(output, ["paragraph"]);
     assert_eq!(text(&s, area).para.composer, Composer::StandardSingleLine);
+}
+
+/// The styles a script sets go to the document under Paper.js's names, and come back from it the
+/// same: the cases, OpenType features, the last line's justification and its ranges, indents, tab
+/// stops and hyphenation.
+fn styles_go_back_and_forth_by_their_names<E: Engine>() {
+    let (mut s, _, point, area) = document();
+    run::<E>(
+        &mut s,
+        &format!(
+            "var point = project.getItemByKey({}), area = project.getItemByKey({})\n\
+             point.getRange(0, 5).letterCase = 'uppercase'\n\
+             point.getRange(6, 11).letterCase = 'small-caps'\n\
+             point.getRange(0, 5).fontFeatures = {{ dlig: true, liga: false, salt: 2 }}\n\
+             point.paragraphs[0].hyphenation = 'auto'\n\
+             area.paragraphs[0].set({{ justification: 'justify', justificationLast: 'justify', indentStart: 5, indentEnd: 6,\n\
+                 indentFirstLine: 7, tabStops: [{{ position: 30, alignment: 'right', leader: '.' }}],\n\
+                 justificationRanges: {{ wordSpacing: {{ min: 70, max: 150 }}, glyphScaling: {{ min: 95, desired: 98, max: 102 }} }},\n\
+                 hyphenation: {{ minWordLength: 8, minBefore: 2, minAfter: 4, maxLines: 3, mixedCase: false }} }})",
+            point.0, area.0
+        ),
+    );
+    let (p, a) = (text(&s, point), text(&s, area));
+    let (hello, world) = (&p.runs[0].style, &p.runs.last().unwrap().style);
+    assert!(hello.all_caps && hello.small_caps.is_none() && !world.all_caps && world.small_caps.is_some(), "the cases");
+    let mut features = hello.features.clone();
+    features.sort();
+    assert_eq!(features, ["-liga", "dlig", "salt=2"]);
+    assert!(p.para.hyphenate, "'auto' hyphenates");
+    assert_eq!(a.para.justify, Justify::JustifyAll);
+    assert_eq!((a.para.left_indent, a.para.right_indent, a.para.first_line_indent), (5.0, 6.0, 7.0));
+    assert_eq!(a.para.tabs.iter().map(|tab| (tab.position, tab.align)).collect::<Vec<_>>(), [(30.0, TabAlign::Right)]);
+    let j = &a.para.justification;
+    assert_eq!((j.word_spacing, j.letter_spacing, j.glyph_scaling), ([70.0, 100.0, 150.0], [0.0; 3], [95.0, 98.0, 102.0]), "ranges left out stay");
+    let h = &a.para.hyphenation;
+    assert!(a.para.hyphenate);
+    assert_eq!((h.words_longer_than, h.after_first, h.before_last, h.hyphen_limit, h.capitalized), (7, 2, 4, 3, false));
+    let plain = s.execute("text.create", &json!({"x": 10, "y": 250, "text": "Plain"})).unwrap()["id"].clone();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var point = project.getItemByKey({}), area = project.getItemByKey({})\n\
+             var range = point.getRange(0, 5), style = area.paragraphs[0]\n\
+             console.log(JSON.stringify([range.letterCase, point.getRange(6, 11).letterCase, range.fontFeatures,\n\
+                 style.justificationLast, style.indentStart, style.indentEnd, style.indentFirstLine, style.tabStops[0].alignment,\n\
+                 style.hyphenation, project.getItemByKey({}).paragraphs[0].hyphenation, style.justificationRanges]))",
+            point.0, area.0, plain
+        ),
+    );
+    let read: serde_json::Value = serde_json::from_str(&output[0]).unwrap();
+    assert_eq!(
+        read,
+        json!(["uppercase", "small-caps", { "dlig": true, "liga": false, "salt": 2 }, "justify", 5, 6, 7, "right",
+            { "minWordLength": 8, "minBefore": 2, "minAfter": 4, "maxLines": 3, "zone": 0, "mixedCase": false }, "manual",
+            { "wordSpacing": { "min": 70, "desired": 100, "max": 150 }, "letterSpacing": { "min": 0, "desired": 0, "max": 0 },
+                "glyphScaling": { "min": 95, "desired": 98, "max": 102 } }])
+    );
+}
+
+/// A paragraph whose direction comes from its text reads as the direction it resolves to, and keeps
+/// taking it from its text; its starts and ends are on the sides of that direction.
+fn paragraphs_read_the_direction_of_their_text<E: Engine>() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    let id = NodeId(s.execute("text.create", &json!({"x": 10, "y": 50, "text": "שלום עולם", "size": 24})).unwrap()["id"].as_u64().unwrap());
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var style = project.getItemByKey({}).paragraphs[0]\n\
+             console.log(style.direction)\n\
+             style.indentStart = 10\n\
+             style.justification = 'end'",
+            id.0
+        ),
+    );
+    assert_eq!(output, ["rtl"]);
+    let para = text(&s, id).para;
+    assert_eq!(para.direction, None, "still from its text");
+    assert_eq!((para.right_indent, para.left_indent), (10.0, 0.0), "its start is on the right");
+    assert_eq!(para.justify, Justify::Left, "its end is on the left");
 }
 
 fn scripts_make_new_text<E: Engine>() {
@@ -500,7 +580,7 @@ fn text_gradients_are_in_its_own_space<E: Engine>() {
         &mut s,
         &format!(
             "var text = project.getItemByKey({})\nvar round = function(x) {{ return Math.round(x * 1e3) / 1e3 }}\nconsole.log(round(text.fillColor.origin.x), round(text.fillColor.destination.x))\ntext.rotate(90)\n\
-             text.range(0, 5).fillColor = {{ gradient: {{ stops: ['white', 'black'] }}, origin: [0, 0], destination: [50, 0] }}",
+             text.getRange(0, 5).fillColor = {{ gradient: {{ stops: ['white', 'black'] }}, origin: [0, 0], destination: [50, 0] }}",
             point.0
         ),
     );
@@ -614,6 +694,16 @@ macro_rules! engine_tests {
             #[test]
             fn the_composer_keeps_its_family() {
                 super::the_composer_keeps_its_family::<$engine>();
+            }
+
+            #[test]
+            fn styles_go_back_and_forth_by_their_names() {
+                super::styles_go_back_and_forth_by_their_names::<$engine>();
+            }
+
+            #[test]
+            fn paragraphs_read_the_direction_of_their_text() {
+                super::paragraphs_read_the_direction_of_their_text::<$engine>();
             }
 
             #[test]

@@ -135,7 +135,7 @@ impl<E: Engine> Runtime<E> {
     /// runtime sets up once.
     fn host_functions(&mut self) -> Result<E::Handle, Error> {
         let get_children = self.engine.function("getChildren", get_children)?;
-        let get_item = self.engine.function("getItem", get_item)?;
+        let get_content = self.engine.function("getContent", get_content)?;
         let get_bounds = self.engine.function("getBounds", get_bounds)?;
         let get_definition = self.engine.function("getDefinition", get_definition)?;
         let get_definition_keys = self.engine.function("getDefinitionKeys", get_definition_keys)?;
@@ -170,7 +170,7 @@ impl<E: Engine> Runtime<E> {
             crate::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
             let functions = call.new_object()?;
             call.set(&functions, "getChildren", &Value::Js(get_children))?;
-            call.set(&functions, "getItem", &Value::Js(get_item))?;
+            call.set(&functions, "getContent", &Value::Js(get_content))?;
             call.set(&functions, "getBounds", &Value::Js(get_bounds))?;
             call.set(&functions, "getDefinition", &Value::Js(get_definition))?;
             call.set(&functions, "getDefinitionKeys", &Value::Js(get_definition_keys))?;
@@ -495,10 +495,10 @@ fn columns_object<H: Clone>(call: &mut dyn Call<H>, columns: &Columns) -> Result
     Ok(result)
 }
 
-/// `source.getItem(key)`: the item's own content as Paper.js JSON; for a frame of a thread, without
+/// `source.getContent(key)`: the item's own content as Paper.js JSON; for a frame of a thread, without
 /// its story, which [`get_story`] gives, and with the frames it's `linked` with.
-fn get_item<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
-    let id = key(args).ok_or_else(|| Error::Script("getItem: no key".into()))?;
+fn get_content<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let id = key(args).ok_or_else(|| Error::Script("getContent: no key".into()))?;
     let json = with_bound(call, this, |doc, selection| {
         doc.node(id).map(|node| {
             let mut json = item_json(node, selection);
@@ -513,7 +513,7 @@ fn get_item<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Re
             json
         })
     })?;
-    let json = json.ok_or_else(|| Error::Script(format!("getItem: no object {id}")))?;
+    let json = json.ok_or_else(|| Error::Script(format!("getContent: no object {id}")))?;
     Ok(Value::String(json.to_string()))
 }
 
