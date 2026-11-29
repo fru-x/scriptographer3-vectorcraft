@@ -24,9 +24,9 @@ var last = paragraphs[2];
 last.justification = 'right';
 last.spaceBefore = 20;
 last.fontStyle = 'italic';
-text.range(last.start, last.start + 5).underline = true;
+text.getRange(last.start, last.start + 5).underline = true;
 
 // Tracking and superscripts on ranges:
 text.words[1].letterTracking = 300;
 var end = text.content.length;
-text.range(end - 1, end).baselinePosition = 'superscript';
+text.getRange(end - 1, end).baselinePosition = 'superscript';
