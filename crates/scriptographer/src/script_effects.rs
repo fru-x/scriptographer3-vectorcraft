@@ -2,7 +2,7 @@
 //! which the app lists in Effect › Scriptographer while their script runs
 //! ([`vectorcraft_effects::script`]), with the parameters their Palette components describe. The
 //! app never runs a script to draw one: once the script's work is done, it draws those of its
-//! effects whose input changed and keeps what it drew in them ([`Runtime::effect_outputs`]), which
+//! effects whose input changed and keeps what it drew in them ([`Effects::effect_outputs`]), which
 //! the app adds to the newest undo step, as the edit that changed their input.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use vectorcraft_doc::{Appearance, Document, Node};
 use vectorcraft_effects::script::{self, INPUT, OUTPUT};
 use vectorcraft_plugins::Manifest;
 
-use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, Value, call_bundle};
+use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, Value, call_bundle, state, state_mut};
 
 /// What a runtime keeps of the effects its scripts define: the runtime's number, which owns them in
 /// the app's list, their types, the document it last drew them for, and the inputs they failed to
@@ -42,7 +42,7 @@ pub(crate) fn natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E:
 
 /// `define(type, label, parameters, interactive)`: lists the effect in Effect › Scriptographer, in
 /// place of one of the same type; `interactive` when it draws during interactions too.
-fn define<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn define<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let text = |call: &mut dyn Call<H>, i: usize| call.to_string(args.get(i).unwrap_or(&Value::Undefined));
     let (kind, label, parameters) = (text(call, 0)?, text(call, 1)?, text(call, 2)?);
     let interactive = matches!(args.get(3), Some(Value::Bool(true)));
@@ -50,7 +50,7 @@ fn define<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>])
     let manifest = manifest(&kind, &label, &parameters)?;
     let host = call.host()?;
     let mut host = host.borrow_mut();
-    let defined = &mut host.script_effects;
+    let defined = &mut state_mut(&mut host)?.script_effects;
     script::register(defined.owner, manifest, interactive);
     defined.types.retain(|t| *t != kind);
     defined.types.push(kind);
@@ -61,19 +61,22 @@ fn define<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>])
 }
 
 /// `forget(type)`: the effect is no longer listed.
-fn forget<H>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+fn forget<H: 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let kind = call.to_string(args.first().unwrap_or(&Value::Undefined))?;
     let host = call.host()?;
-    let defined = &mut host.borrow_mut().script_effects;
+    let mut host = host.borrow_mut();
+    let defined = &mut state_mut(&mut host)?.script_effects;
     script::unregister(defined.owner, &kind);
     defined.types.retain(|t| *t != kind);
     Ok(Value::Undefined)
 }
 
 /// Lets go of the effects a runtime's scripts defined, once it ends.
-pub(crate) fn forget_all(defined: &Defined) {
-    for kind in &defined.types {
-        script::unregister(defined.owner, kind);
+impl Drop for Defined {
+    fn drop(&mut self) {
+        for kind in &self.types {
+            script::unregister(self.owner, kind);
+        }
     }
 }
 
@@ -125,18 +128,28 @@ fn param(c: &Json) -> Option<Json> {
     Some(param)
 }
 
-impl<E: Engine> Runtime<E> {
+/// What a runtime draws of the effects its scripts define.
+pub trait Effects<E: Engine> {
     /// What the effects the scripts define draw of the objects whose input changed since they last
     /// drew them, as `document.patch` params that replace those objects, with what each effect drew
     /// kept in it; `None` when nothing changed. An effect that fails to draw says why in the
     /// script's output, and stays as it was until its input changes again.
-    pub fn effect_outputs(&mut self, scope: &Scope<E::Handle>) -> Result<Option<Json>, Error> {
+    fn effect_outputs(&mut self, scope: &Scope<E::Handle>) -> Result<Option<Json>, Error>;
+
+    /// Whether the scripts define effects, which draw on their turns once the document changed
+    /// ([`Effects::effect_outputs`]).
+    fn has_effects(&self) -> bool;
+}
+
+impl<E: Engine> Effects<E> for Runtime<E> {
+    fn effect_outputs(&mut self, scope: &Scope<E::Handle>) -> Result<Option<Json>, Error> {
         let (types, doc) = {
-            let mut host = self.host.borrow_mut();
-            let Some(doc) = host.binding.active().map(|b| b.doc.clone()) else {
+            let mut host = self.host().borrow_mut();
+            let state = state_mut(&mut host)?;
+            let Some(doc) = state.binding.active().map(|b| b.doc.clone()) else {
                 return Ok(None);
             };
-            let defined = &mut host.script_effects;
+            let defined = &mut state.script_effects;
             if defined.types.is_empty() || defined.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &doc)) {
                 return Ok(None);
             }
@@ -155,13 +168,13 @@ impl<E: Engine> Runtime<E> {
             let mut changed = false;
             // One at a time, as each one's input is what the effects before it drew:
             while let Some(input) = script::inputs(&node).into_iter().find(|input| {
-                let failed = self.host.borrow().script_effects.failed.contains(&input.fingerprint);
+                let failed = state(&self.host().borrow()).is_ok_and(|state| state.script_effects.failed.contains(&input.fingerprint));
                 node.appearance.effects.get(input.index).is_some_and(|e| ours(&e.id) && e.params[INPUT] != json!(input.fingerprint)) && !failed
             }) {
                 let Some(effect) = node.appearance.effects.get(input.index).cloned() else {
                     break;
                 };
-                match self.draw_effect(scope, &node, &effect, &input.path) {
+                match draw_effect(self, scope, &node, &effect, &input.path) {
                     Ok(output) => {
                         let mut appearance = (*node.appearance).clone();
                         if let Some(effect) = appearance.effects.get_mut(input.index) {
@@ -178,9 +191,11 @@ impl<E: Engine> Runtime<E> {
                         changed = true;
                     }
                     Err(e) => {
-                        let mut host = self.host.borrow_mut();
+                        let mut host = self.host().borrow_mut();
                         host.print(format!("Uncaught {e}"));
-                        host.script_effects.failed.push(input.fingerprint);
+                        if let Ok(state) = state_mut(&mut host) {
+                            state.script_effects.failed.push(input.fingerprint);
+                        }
                     }
                 }
             }
@@ -191,29 +206,39 @@ impl<E: Engine> Runtime<E> {
         Ok((!replace.is_empty()).then(|| json!({ "replace": replace })))
     }
 
-    /// What the script's `effect` draws of `path`, the input of the effect on `node`: its
-    /// `onApply()` gets `path` as art with the object's style, and the object's item.
-    fn draw_effect(&mut self, scope: &Scope<E::Handle>, node: &Node, effect: &vectorcraft_doc::Effect, path: &PathData) -> Result<PathData, Error> {
-        let appearance = Appearance { effects: Vec::new(), ..(*node.appearance).clone() };
-        let art =
-            crate::host::tree_json(&Node::path(node.id, path.clone(), appearance)).ok_or_else(|| Error::Script("no art for the effect".into()))?;
-        let kind = script::script_type(&effect.id).unwrap_or_default().to_owned();
-        let parameters = crate::effects::effect_json(&vectorcraft_doc::Effect {
-            params: vectorcraft_effects::merged_params(&effect.id, &effect.params),
-            ..effect.clone()
-        })["parameters"]
-            .clone();
-        let output = self.engine.with_call(|call| {
-            let parameters = crate::binding::js_value(call, &parameters)?;
-            let args = [Value::Js(scope.0.clone()), Value::String(kind), parameters, Value::String(art.to_string()), Value::Number(node.id.0 as f64)];
-            call_bundle(call, "applyEffect", &args)
-        })?;
-        let Value::String(output) = output else {
-            return Err(Error::Script("the effect drew nothing".into()));
-        };
-        let output: Json = serde_json::from_str(&output).map_err(|e| Error::Script(format!("the effect's art: {e}")))?;
-        shape(&output)
+    fn has_effects(&self) -> bool {
+        state(&self.host().borrow()).is_ok_and(|state| !state.script_effects.types.is_empty())
     }
+}
+
+/// What the script's `effect` draws of `path`, the input of the effect on `node`: its
+/// `onApply()` gets `path` as art with the object's style, and the object's item.
+fn draw_effect<E: Engine>(
+    runtime: &mut Runtime<E>,
+    scope: &Scope<E::Handle>,
+    node: &Node,
+    effect: &vectorcraft_doc::Effect,
+    path: &PathData,
+) -> Result<PathData, Error> {
+    let appearance = Appearance { effects: Vec::new(), ..(*node.appearance).clone() };
+    let art = crate::host::tree_json(&Node::path(node.id, path.clone(), appearance)).ok_or_else(|| Error::Script("no art for the effect".into()))?;
+    let kind = script::script_type(&effect.id).unwrap_or_default().to_owned();
+    let parameters = crate::effects::effect_json(&vectorcraft_doc::Effect {
+        params: vectorcraft_effects::merged_params(&effect.id, &effect.params),
+        ..effect.clone()
+    })["parameters"]
+        .clone();
+    let output = runtime.engine().with_call(|call| {
+        let parameters = crate::binding::js_value(call, &parameters)?;
+        let args =
+            [Value::Js(scope.handle().clone()), Value::String(kind), parameters, Value::String(art.to_string()), Value::Number(node.id.0 as f64)];
+        call_bundle(call, "applyEffect", &args)
+    })?;
+    let Value::String(output) = output else {
+        return Err(Error::Script("the effect drew nothing".into()));
+    };
+    let output: Json = serde_json::from_str(&output).map_err(|e| Error::Script(format!("the effect's art: {e}")))?;
+    shape(&output)
 }
 
 /// The geometry of an effect's art: a path's, a compound path's, or that of the paths in a group.

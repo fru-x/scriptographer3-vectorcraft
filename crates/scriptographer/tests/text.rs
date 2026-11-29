@@ -10,7 +10,7 @@ use vectorcraft_color::{Color, Gradient, GradientKind, GradientPaint, GradientSt
 use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TabAlign, TextObject};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::host::{Columns, flags as host_flags};
-use vectorcraft_scriptographer::{Engine, Runtime};
+use vectorcraft_scriptographer::{Documents, Engine, Runtime};
 
 /// A session with one layer holding a rectangle, then point type "Hello world" at 24 pt, and area
 /// type that breaks into several lines.
@@ -34,7 +34,7 @@ fn document() -> (Session, NodeId, NodeId, NodeId) {
 fn run<E: Engine>(s: &mut Session, script: &str) -> Vec<String> {
     let st = s.active().unwrap();
     let (doc, selection) = (st.doc.clone(), st.selection.clone());
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, doc, selection).unwrap();
     runtime.execute(&scope, script).unwrap();
@@ -170,7 +170,7 @@ fn a_moved_frame_takes_its_story_along<E: Engine>() {
     let story = text(&s, area).plain_text() + &text(&s, next).plain_text();
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
-    let mut runtime = Runtime::<E>::new().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
         let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
@@ -333,7 +333,7 @@ fn many_runs_write_back_in_proportion() {
         let id = s.execute("text.create", &json!({"x": 10, "y": 50, "text": "x".repeat(runs), "size": 12})).unwrap()["id"].clone();
         run::<E>(&mut s, &format!("var t = project.getItemByKey({id})\nfor (var i = 0; i < {runs}; i += 2) t.getRange(i, i + 1).fillColor = 'red'"));
         let st = s.active().unwrap();
-        let mut runtime = Runtime::<E>::new().unwrap();
+        let mut runtime = Runtime::<E>::with_documents().unwrap();
         let scope = runtime.create_scope(400.0, 300.0).unwrap();
         runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
         runtime.execute(&scope, &format!("project.getItemByKey({id}).getRange(1, 2).fillColor = 'blue'")).unwrap();
