@@ -7926,17 +7926,17 @@ ${value}\r
 
   // src/modules.js
   var modules = /* @__PURE__ */ new Map();
-  function getOptions3(scope, url, isPaperScript, handlers2) {
+  function getOptions3(scope, url, isPaperScript, handlerNames2) {
     return {
       url,
-      load: /* @__PURE__ */ __name((specifier, importer, attributes) => load(scope, specifier, importer, attributes), "load"),
+      importModule: /* @__PURE__ */ __name((specifier, importer, attributes) => importModule(scope, specifier, importer, attributes), "importModule"),
       evaluate: natives.evaluate,
-      handlers: handlers2,
+      handlerNames: handlerNames2,
       paperFeatures: isPaperScript ? void 0 : { operatorOverloading: false }
     };
   }
   __name(getOptions3, "getOptions");
-  function load(scope, specifier, importer, attributes) {
+  function importModule(scope, specifier, importer, attributes) {
     const fail = /* @__PURE__ */ __name((message) => {
       throw new Error(`import '${specifier}': ${message}`);
     }, "fail");
@@ -7978,7 +7978,7 @@ ${value}\r
       throw err;
     }
   }
-  __name(load, "load");
+  __name(importModule, "importModule");
 
   // src/script.js
   function setScript(file, directory, preferences) {
@@ -9493,7 +9493,7 @@ ${value}\r
         this.#timer = setTimeout(() => this.#fail("timeout"), this.#timeout);
       }
       const isCurrent = /* @__PURE__ */ __name(() => this.#request === request, "isCurrent");
-      const load2 = /* @__PURE__ */ __name(async () => {
+      const load = /* @__PURE__ */ __name(async () => {
         const response = await fetch(this.#url, {
           method: this.#method,
           headers: this.#headers,
@@ -9539,7 +9539,7 @@ ${value}\r
           fireProgress(this, "loadend", loaded, total);
         }
       }, "load");
-      load2().catch(() => {
+      load().catch(() => {
         if (isCurrent()) this.#fail("error");
       });
     }

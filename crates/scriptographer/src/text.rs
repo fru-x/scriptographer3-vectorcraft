@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 use craft_geom::{Affine, PathData, Point, Rect};
 use serde_json::{Map, Value as Json, json};
 use vectorcraft_doc::{
-    Appearance, AppearanceItem, CharPosition, CharStyle, Composer, Document, Justify, NodeId, NodeKind, ParaDirection, ParaStyle, PathAlign,
-    ScriptMetrics, TabAlign, TabStop, TextKind, TextObject, TextRun, VerticalAlign, text::INLINE_CHAR,
+    Appearance, AppearanceItem, CharPosition, CharStyle, Composer, Document, JustificationOptions, Justify, NodeId, NodeKind, ParaDirection,
+    ParaStyle, PathAlign, ScriptMetrics, TabAlign, TabStop, TextKind, TextObject, TextRun, VerticalAlign, text::INLINE_CHAR,
 };
 
 use crate::Error;
@@ -221,7 +221,8 @@ pub fn story_properties(t: &TextObject, first: &[bool], props: &mut Map<String, 
         })
         .collect();
     props.insert("runs".into(), Json::Array(runs));
-    let paragraphs: Vec<Json> = t.paragraph_styles().iter().map(|p| Json::Object(para_properties(p))).collect();
+    let text = t.plain_text();
+    let paragraphs: Vec<Json> = t.paragraph_styles().iter().zip(text.split('\n')).map(|(p, text)| Json::Object(para_properties(p, text))).collect();
     props.insert("paragraphs".into(), Json::Array(paragraphs));
 }
 
@@ -330,7 +331,8 @@ pub fn text_object(json: &Json, before: Option<(&TextObject, &[bool])>) -> Resul
         None => runs(props, &[], &[]),
     };
     let old_paras = before.map(|(before, _)| before.paragraph_styles()).unwrap_or_default();
-    let paras = paragraphs(props, &old_paras, t.paragraph_count());
+    let old_text = before.map(|(before, _)| before.plain_text()).unwrap_or_default();
+    let paras = paragraphs(props, &old_paras, &old_text.split('\n').collect::<Vec<_>>(), t.paragraph_count());
     t.set_paragraph_styles(paras);
     t.normalize_paras();
     Ok((t, first))
@@ -394,15 +396,16 @@ fn runs(props: &Map<String, Json>, old: &[TextRun], old_props: &[Map<String, Jso
 }
 
 /// The paragraph styles of a text item's JSON, `count` of them: those of `paragraphs`, or the
-/// item's own paragraph properties for all, each from the old one at its place.
-fn paragraphs(props: &Map<String, Json>, old: &[ParaStyle], count: usize) -> Vec<ParaStyle> {
+/// item's own paragraph properties for all, each from the old one at its place, which read as its
+/// old text gave its direction.
+fn paragraphs(props: &Map<String, Json>, old: &[ParaStyle], old_texts: &[&str], count: usize) -> Vec<ParaStyle> {
     let items: Vec<&Map<String, Json>> =
         props.get("paragraphs").and_then(Json::as_array).map_or_else(Vec::new, |list| list.iter().filter_map(Json::as_object).collect());
     (0..count.max(1))
         .map(|i| {
             let item = items.get(i).copied().unwrap_or(props);
             let mut style = old.get(i).or(old.last()).cloned().unwrap_or_default();
-            let was = para_properties(&style);
+            let was = para_properties(&style, old_texts.get(i).or(old_texts.last()).copied().unwrap_or_default());
             apply_para(&mut style, &completed(item, para_defaults()), &was);
             style
         })
@@ -443,18 +446,18 @@ fn char_properties(style: &CharStyle, paragraph: &ParaStyle, first: bool, bounds
         }),
     );
     props.insert(
-        "capitals".into(),
+        "letterCase".into(),
         json!(if style.all_caps {
-            "all"
+            "uppercase"
         } else if style.small_caps.is_some() {
-            "small"
+            "small-caps"
         } else {
             "normal"
         }),
     );
     props.insert("underline".into(), json!(style.underline));
     props.insert("strikethrough".into(), json!(style.strikethrough));
-    props.insert("features".into(), if style.features.is_empty() { Json::Null } else { json!(style.features) });
+    props.insert("fontFeatures".into(), font_features(&style.features));
     props.insert("fontVariations".into(), if style.font_axes.is_empty() { Json::Null } else { json!(style.font_axes) });
     props.insert("fillColor".into(), color(&style.fill, Some(bounds)).unwrap_or(Json::Null));
     let stroke_bounds = vectorcraft_doc::appearance::stroke_paint_bounds(bounds, style.stroke_width);
@@ -511,9 +514,9 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
             _ => CharPosition::Normal,
         };
     }
-    if let Some(capitals) = changed("capitals").and_then(Json::as_str) {
-        style.all_caps = capitals == "all";
-        style.small_caps = (capitals == "small").then(|| style.small_caps.unwrap_or(70.0));
+    if let Some(case) = changed("letterCase").and_then(Json::as_str) {
+        style.all_caps = case == "uppercase";
+        style.small_caps = (case == "small-caps").then(|| style.small_caps.unwrap_or(70.0));
     }
     if let Some(underline) = changed("underline").and_then(Json::as_bool) {
         style.underline = underline;
@@ -521,8 +524,8 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
     if let Some(strikethrough) = changed("strikethrough").and_then(Json::as_bool) {
         style.strikethrough = strikethrough;
     }
-    if let Some(features) = changed("features") {
-        style.features = features.as_array().map_or_else(Vec::new, |list| list.iter().filter_map(Json::as_str).map(str::to_owned).collect());
+    if let Some(features) = changed("fontFeatures") {
+        style.features = feature_tags(features);
     }
     if let Some(variations) = changed("fontVariations") {
         style.font_axes =
@@ -539,40 +542,48 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
     }
 }
 
-/// The paragraph properties of `style` as Paper.js has them.
-fn para_properties(style: &ParaStyle) -> Map<String, Json> {
+/// The paragraph properties of `style` as Paper.js has them, for the paragraph's `text`, which
+/// gives its direction when the style leaves it to the text.
+fn para_properties(style: &ParaStyle, text: &str) -> Map<String, Json> {
     let mut props = Map::new();
     let (justification, last) = match style.justify {
-        Justify::Auto => ("start", "left"),
-        Justify::Left => ("left", "left"),
-        Justify::Center => ("center", "left"),
-        Justify::Right => ("right", "left"),
+        Justify::Auto => ("start", "start"),
+        Justify::Left => ("left", "start"),
+        Justify::Center => ("center", "start"),
+        Justify::Right => ("right", "start"),
         Justify::JustifyLeft => ("justify", "left"),
         Justify::JustifyCenter => ("justify", "center"),
         Justify::JustifyRight => ("justify", "right"),
-        Justify::JustifyAll => ("justify", "all"),
+        Justify::JustifyAll => ("justify", "justify"),
     };
     props.insert("justification".into(), json!(justification));
-    props.insert("justifyLast".into(), json!(last));
+    props.insert("justificationLast".into(), json!(last));
+    let j = &style.justification;
+    let range = |[min, desired, max]: [f64; 3]| json!({ "min": min, "desired": desired, "max": max });
+    props.insert(
+        "justificationRanges".into(),
+        json!({ "wordSpacing": range(j.word_spacing), "letterSpacing": range(j.letter_spacing), "glyphScaling": range(j.glyph_scaling) }),
+    );
     // VectorCraft's indents are left and right, Paper.js's at the start and end of the lines:
-    let rtl = style.direction == Some(ParaDirection::RightToLeft);
+    let rtl = vectorcraft_text::paragraph_is_rtl(text, style.direction);
     let (start, end) = if rtl { (style.right_indent, style.left_indent) } else { (style.left_indent, style.right_indent) };
-    props.insert("startIndent".into(), json!(start));
-    props.insert("endIndent".into(), json!(end));
-    props.insert("firstLineIndent".into(), json!(style.first_line_indent));
+    props.insert("indentStart".into(), json!(start));
+    props.insert("indentEnd".into(), json!(end));
+    props.insert("indentFirstLine".into(), json!(style.first_line_indent));
     props.insert("spaceBefore".into(), json!(style.space_before));
     props.insert("spaceAfter".into(), json!(style.space_after));
     let h = &style.hyphenation;
     props.insert(
         "hyphenation".into(),
         if style.hyphenate {
-            json!({ "wordsLongerThan": h.words_longer_than, "afterFirst": h.after_first, "beforeLast": h.before_last,
-                "limit": h.hyphen_limit, "zone": h.zone, "capitalized": h.capitalized })
+            // Paper.js names the shortest word to hyphenate, VectorCraft the length words exceed:
+            json!({ "minWordLength": h.words_longer_than.saturating_add(1), "minBefore": h.after_first, "minAfter": h.before_last,
+                "maxLines": h.hyphen_limit, "zone": h.zone, "mixedCase": h.capitalized })
         } else {
-            json!(false)
+            json!("manual")
         },
     );
-    props.insert("composer".into(), json!(if style.composer.is_single_line() { "line" } else { "paragraph" }));
+    props.insert("lineWrap".into(), json!(if style.composer.is_single_line() { "normal" } else { "paragraph" }));
     let tabs: Vec<Json> = style
         .tabs
         .iter()
@@ -583,24 +594,19 @@ fn para_properties(style: &ParaStyle) -> Map<String, Json> {
                 TabAlign::Right => "right",
                 TabAlign::Decimal => "decimal",
             };
-            json!({ "position": tab.position, "align": align, "leader": tab.leader })
+            json!({ "position": tab.position, "alignment": align, "leader": tab.leader })
         })
         .collect();
-    props.insert("tabs".into(), if tabs.is_empty() { Json::Null } else { Json::Array(tabs) });
-    props.insert(
-        "direction".into(),
-        match style.direction {
-            Some(ParaDirection::LeftToRight) => json!("ltr"),
-            Some(ParaDirection::RightToLeft) => json!("rtl"),
-            None => Json::Null,
-        },
-    );
+    props.insert("tabStops".into(), if tabs.is_empty() { Json::Null } else { Json::Array(tabs) });
+    // Paper.js has no direction from the text: a script reads the one it resolves to.
+    props.insert("direction".into(), json!(if rtl { "rtl" } else { "ltr" }));
     props
 }
 
 /// The paragraph properties of `now` that differ from `was` (what `style` read as) on `style`.
 fn apply_para(style: &mut ParaStyle, now: &Map<String, Json>, was: &Map<String, Json>) {
     let changed = |key: &str| now.get(key).filter(|v| Some(*v) != was.get(key));
+    // A direction the script leaves as it read it stays the text's:
     if let Some(direction) = changed("direction") {
         style.direction = match direction.as_str() {
             Some("rtl") => Some(ParaDirection::RightToLeft),
@@ -608,32 +614,56 @@ fn apply_para(style: &mut ParaStyle, now: &Map<String, Json>, was: &Map<String, 
             _ => None,
         };
     }
-    if changed("justification").is_some() || changed("justifyLast").is_some() {
-        let last = now.get("justifyLast").and_then(Json::as_str).unwrap_or("left");
-        style.justify = match now.get("justification").and_then(Json::as_str).unwrap_or("left") {
+    // The script's starts and ends are those of the direction it sees:
+    let rtl = now.get("direction").and_then(Json::as_str) == Some("rtl");
+    if changed("justification").is_some() || changed("justificationLast").is_some() {
+        let last = now.get("justificationLast").and_then(Json::as_str).unwrap_or("start");
+        style.justify = match now.get("justification").and_then(Json::as_str).unwrap_or("start") {
             "start" => Justify::Auto,
             "center" => Justify::Center,
             "right" => Justify::Right,
             // VectorCraft knows 'end' only through the paragraph's direction:
-            "end" if style.direction == Some(ParaDirection::RightToLeft) => Justify::Left,
+            "end" if rtl => Justify::Left,
             "end" => Justify::Right,
             "justify" => match last {
                 "center" => Justify::JustifyCenter,
                 "right" | "end" => Justify::JustifyRight,
-                "all" => Justify::JustifyAll,
+                "justify" => Justify::JustifyAll,
                 _ => Justify::JustifyLeft,
             },
             _ => Justify::Left,
         };
     }
-    let rtl = style.direction == Some(ParaDirection::RightToLeft);
-    if let Some(start) = changed("startIndent").and_then(finite) {
+    if let Some(ranges) = changed("justificationRanges") {
+        let defaults = JustificationOptions::default();
+        let j = &mut style.justification;
+        for (key, value, default) in [
+            ("wordSpacing", &mut j.word_spacing, defaults.word_spacing),
+            ("letterSpacing", &mut j.letter_spacing, defaults.letter_spacing),
+            ("glyphScaling", &mut j.glyph_scaling, defaults.glyph_scaling),
+        ] {
+            // Null is VectorCraft's defaults, and a range a script leaves out keeps its values:
+            match ranges.get(key) {
+                Some(range) => {
+                    for (at, bound) in ["min", "desired", "max"].into_iter().enumerate() {
+                        if let (Some(n), Some(v)) = (range.get(bound).and_then(finite), value.get_mut(at)) {
+                            *v = n;
+                        }
+                    }
+                }
+                None if ranges.is_null() => *value = default,
+                None => {}
+            }
+        }
+        j.keep_in_range();
+    }
+    if let Some(start) = changed("indentStart").and_then(finite) {
         *if rtl { &mut style.right_indent } else { &mut style.left_indent } = start;
     }
-    if let Some(end) = changed("endIndent").and_then(finite) {
+    if let Some(end) = changed("indentEnd").and_then(finite) {
         *if rtl { &mut style.left_indent } else { &mut style.right_indent } = end;
     }
-    if let Some(indent) = changed("firstLineIndent").and_then(finite) {
+    if let Some(indent) = changed("indentFirstLine").and_then(finite) {
         style.first_line_indent = indent;
     }
     if let Some(space) = changed("spaceBefore").and_then(finite) {
@@ -643,7 +673,8 @@ fn apply_para(style: &mut ParaStyle, now: &Map<String, Json>, was: &Map<String, 
         style.space_after = space;
     }
     if let Some(hyphenation) = changed("hyphenation") {
-        style.hyphenate = !matches!(hyphenation, Json::Bool(false) | Json::Null);
+        // VectorCraft always breaks at soft hyphens, so 'none' is 'manual':
+        style.hyphenate = hyphenation.is_object() || hyphenation == "auto";
         if let Some(options) = hyphenation.as_object() {
             let h = &mut style.hyphenation;
             let count = |key: &str, value: &mut u32| {
@@ -651,34 +682,37 @@ fn apply_para(style: &mut ParaStyle, now: &Map<String, Json>, was: &Map<String, 
                     *value = u32::try_from(n).unwrap_or(u32::MAX);
                 }
             };
-            count("wordsLongerThan", &mut h.words_longer_than);
-            count("afterFirst", &mut h.after_first);
-            count("beforeLast", &mut h.before_last);
-            count("limit", &mut h.hyphen_limit);
+            if let Some(length) = options.get("minWordLength").and_then(Json::as_u64) {
+                h.words_longer_than = u32::try_from(length.saturating_sub(1)).unwrap_or(u32::MAX);
+            }
+            count("minBefore", &mut h.after_first);
+            count("minAfter", &mut h.before_last);
+            count("maxLines", &mut h.hyphen_limit);
             if let Some(zone) = options.get("zone").and_then(finite) {
                 h.zone = zone;
             }
-            if let Some(capitalized) = options.get("capitalized").and_then(Json::as_bool) {
-                h.capitalized = capitalized;
+            if let Some(mixed) = options.get("mixedCase").and_then(Json::as_bool) {
+                h.capitalized = mixed;
             }
         }
     }
-    if let Some(composer) = changed("composer").and_then(Json::as_str) {
+    // 'balance' has no composer of its own, and leaves it as it is:
+    if let Some(wrap @ ("normal" | "paragraph")) = changed("lineWrap").and_then(Json::as_str) {
         // The composer keeps its family: the Standard ones don't shape complex scripts.
         let standard = !style.composer.shapes_complex_scripts();
-        style.composer = match (composer == "line", standard) {
+        style.composer = match (wrap == "normal", standard) {
             (true, false) => Composer::SingleLine,
             (false, false) => Composer::EveryLine,
             (true, true) => Composer::StandardSingleLine,
             (false, true) => Composer::StandardEveryLine,
         };
     }
-    if let Some(tabs) = changed("tabs") {
+    if let Some(tabs) = changed("tabStops") {
         style.tabs = tabs.as_array().map_or_else(Vec::new, |list| {
             list.iter()
                 .filter_map(|tab| {
                     let position = tab.get("position").and_then(finite)?;
-                    let align = match tab.get("align").and_then(Json::as_str) {
+                    let align = match tab.get("alignment").and_then(Json::as_str) {
                         Some("center") => TabAlign::Center,
                         Some("right") => TabAlign::Right,
                         Some("decimal") => TabAlign::Decimal,
@@ -798,6 +832,43 @@ fn matrix(json: Option<&Json>) -> Affine {
     }
 }
 
+/// VectorCraft's OpenType feature tags (`"dlig"`, `"-liga"`, `"salt=2"`) as Paper.js's
+/// `fontFeatures`: `{ dlig: true, liga: false, salt: 2 }`, or null for none.
+fn font_features(tags: &[String]) -> Json {
+    if tags.is_empty() {
+        return Json::Null;
+    }
+    let features = tags.iter().map(|tag| match tag.strip_prefix('-') {
+        Some(off) => (off.to_owned(), json!(false)),
+        None => match tag.split_once('=') {
+            Some((tag, value)) => (tag.to_owned(), value.parse::<u64>().map_or(json!(true), |n| json!(n))),
+            None => (tag.clone(), json!(true)),
+        },
+    });
+    Json::Object(features.collect())
+}
+
+/// Paper.js's `fontFeatures` as VectorCraft's tags: `true` turns a feature on, `false` or 0 off,
+/// and another number chooses that alternate.
+fn feature_tags(features: &Json) -> Vec<String> {
+    let Some(features) = features.as_object() else {
+        return Vec::new();
+    };
+    features
+        .iter()
+        .filter_map(|(tag, value)| match value {
+            Json::Bool(true) => Some(tag.clone()),
+            Json::Bool(false) => Some(format!("-{tag}")),
+            Json::Number(n) => match n.as_u64()? {
+                0 => Some(format!("-{tag}")),
+                1 => Some(tag.clone()),
+                n => Some(format!("{tag}={n}")),
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 fn finite(json: &Json) -> Option<f64> {
     json.as_f64().filter(|n| n.is_finite())
 }
@@ -824,7 +895,7 @@ fn char_defaults() -> Json {
     json!({
         "fontFamily": "sans-serif", "fontWeight": "normal", "fontStyle": "normal", "fontSize": 12, "lineHeight": "auto",
         "letterTracking": 0, "letterKerning": null, "letterScaling": 1, "letterRotation": 0, "baselineShift": 0,
-        "baselinePosition": "normal", "capitals": "normal", "underline": false, "strikethrough": false, "features": null,
+        "baselinePosition": "normal", "letterCase": "normal", "underline": false, "strikethrough": false, "fontFeatures": null,
         "fontVariations": null, "fillColor": [0, 0, 0], "strokeColor": null, "strokeWidth": 1, "paintOrder": "fill",
     })
 }
@@ -832,8 +903,9 @@ fn char_defaults() -> Json {
 /// Paper.js's defaults for the paragraph properties of text.
 fn para_defaults() -> Json {
     json!({
-        "justification": "left", "justifyLast": "left", "startIndent": 0, "endIndent": 0, "firstLineIndent": 0, "spaceBefore": 0,
-        "spaceAfter": 0, "hyphenation": false, "composer": "paragraph", "tabs": null, "direction": null,
+        "justification": "start", "justificationLast": "start", "justificationRanges": null, "indentStart": 0, "indentEnd": 0,
+        "indentFirstLine": 0, "spaceBefore": 0, "spaceAfter": 0, "hyphenation": "manual", "lineWrap": "normal", "tabStops": null,
+        "direction": "ltr",
     })
 }
 
