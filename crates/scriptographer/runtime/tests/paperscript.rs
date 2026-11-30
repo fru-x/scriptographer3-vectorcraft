@@ -43,7 +43,7 @@ fn runs_paperscript_with_console_and_paper_globals<E: Engine>() {
     }
 }
 
-fn outlines_are_those_of_the_items_paths<E: Engine>() {
+fn paths_are_those_of_the_items<E: Engine>() {
     use scriptographer_runtime::overlay::kurbo::{PathEl, Shape as _};
     use scriptographer_runtime::overlay::{Point, Rect};
     let mut runtime = Runtime::<E>::new().unwrap();
@@ -57,8 +57,8 @@ fn outlines_are_those_of_the_items_paths<E: Engine>() {
             ["Path", { "segments": [[50, 50], [60, 50]] }],
         ] }]),
     ];
-    let outlines = runtime.outlines(&scope, &items).unwrap();
-    let [moved, curved, line] = outlines.as_slice() else { panic!("{outlines:?}") };
+    let paths = runtime.paths(&scope, &items).unwrap();
+    let [moved, curved, line] = paths.as_slice() else { panic!("{paths:?}") };
     assert_eq!(moved.bounding_box(), Rect::new(100.0, 0.0, 110.0, 10.0));
     assert_eq!(moved.elements().last(), Some(&PathEl::ClosePath));
     assert_eq!(curved.elements()[1], PathEl::CurveTo(Point::new(0.0, 0.0), Point::new(20.0, 10.0), Point::new(20.0, 0.0)));
@@ -3011,8 +3011,8 @@ macro_rules! engine_tests {
             }
 
             #[test]
-            fn outlines_are_those_of_the_items_paths() {
-                super::outlines_are_those_of_the_items_paths::<$engine>();
+            fn paths_are_those_of_the_items() {
+                super::paths_are_those_of_the_items::<$engine>();
             }
 
             #[test]
