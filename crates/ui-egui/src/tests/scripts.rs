@@ -2022,3 +2022,16 @@ fn a_regex_with_a_quote_does_not_hide_a_handler_on_its_line() {
     assert!(crate::scripts::is_tool(r#"var re = /"/; tool.onMouseDown = function(event) {}"#));
     assert!(!crate::scripts::is_tool("var re = /'/;\n// tool.onMouseDown\nconsole.log('x')"));
 }
+
+/// A tool is a script with one of the handlers PaperScript gives a Tool, and an item's or a
+/// project's own handler doesn't make one.
+#[test]
+fn a_tool_has_every_handler_paper_script_gives_it() {
+    for name in ["onMouseEnter", "onMouseLeave", "onActivate", "onDeactivate", "onEditOptions"] {
+        assert!(crate::scripts::is_tool(&format!("function {name}(event) {{}}")), "{name} is a Tool handler");
+    }
+    assert!(!crate::scripts::is_tool("function onFrame() {}"), "onFrame is no Tool handler");
+    assert!(!crate::scripts::is_tool("item.onMouseDown = function(event) {}"), "an item's handler is no tool");
+    assert!(!crate::scripts::is_tool("project.onActivate = function(previous) {}"), "a project's handler is no tool");
+    assert!(crate::scripts::is_tool("tool.onMouseDown = function(event) {}"));
+}
