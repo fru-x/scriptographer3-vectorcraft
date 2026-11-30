@@ -1615,6 +1615,47 @@ fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
     assert!(draw_overlay(&mut runtime, view).is_none());
 }
 
+/// What the draw handlers draw comes as commands in the view's points too: colours as vectors,
+/// with strokes scaled by the view, a gradient as the pixels it covers, and all of it as pixels
+/// when a handler composites other than over what's there.
+fn draw_handlers_record_vectors<E: Engine>() {
+    use vectorcraft_scriptographer::overlay::kurbo::Shape as _;
+    use vectorcraft_scriptographer::overlay::{Command, Rect};
+    let (s, _, _) = document();
+    let st = s.active().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    // Zoomed to 200%, on a screen of two device pixels per point:
+    let view = View { width: 200.0, height: 100.0, pixel_ratio: 2.0, matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] };
+    let record = |runtime: &mut Runtime<E>, draw: &str| {
+        runtime
+            .execute(
+                &scope,
+                &format!("project.activeLayer.firstChild.onDraw = ({{ context: ctx, item }}) => {{ const {{ x, y }} = item.bounds; {draw} }}"),
+            )
+            .unwrap();
+        let project = runtime.active_project().unwrap();
+        runtime.record_overlay(&project, view).unwrap().map(|r| r.commands).unwrap_or_default()
+    };
+    let commands = record(&mut runtime, "ctx.fillStyle = 'red'; ctx.globalAlpha = 0.5; ctx.fillRect(x, y, 4, 4)");
+    let [Command::Fill { path, color, even_odd: false }] = commands.as_slice() else { panic!("{commands:?}") };
+    // a, at (10, 10), is at (20, 20) in the view's points:
+    assert_eq!((path.bounding_box(), *color), (Rect::new(20.0, 20.0, 28.0, 28.0), [1.0, 0.0, 0.0, 0.5]));
+    let commands = record(&mut runtime, "ctx.lineWidth = 1.5; ctx.setLineDash([2, 1]); ctx.strokeRect(x, y, 4, 4)");
+    let [Command::Stroke { width, dash, .. }] = commands.as_slice() else { panic!("{commands:?}") };
+    assert_eq!((*width, dash.as_slice()), (3.0, [4.0, 2.0].as_slice()), "as wide as the view shows it");
+    let gradient = "const g = ctx.createLinearGradient(x, y, x + 4, y); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue')";
+    let commands =
+        record(&mut runtime, &format!("{gradient}; ctx.fillStyle = g; ctx.fillRect(x, y, 4, 4); ctx.fillStyle = 'red'; ctx.fillRect(x, y, 1, 1)"));
+    let [Command::Image { rect, image }, Command::Fill { .. }] = commands.as_slice() else { panic!("{commands:?}") };
+    assert!(rect.contains_rect(Rect::new(20.0, 20.0, 28.0, 28.0)) && rect.width() < 12.0, "{rect:?}");
+    assert_eq!((f64::from(image.width()), f64::from(image.height())), (rect.width() * 2.0, rect.height() * 2.0), "at the screen's pixels");
+    let commands = record(&mut runtime, "ctx.fillRect(x, y, 4, 4); ctx.globalCompositeOperation = 'destination-out'; ctx.fillRect(x, y, 2, 2)");
+    assert!(matches!(commands.as_slice(), [Command::Image { .. }]), "{commands:?}");
+    assert!(record(&mut runtime, "").is_empty(), "nothing drawn");
+}
+
 /// `onDrawSelection` draws for the selected items only, with the view's matrix, and the
 /// selection draws nothing else.
 fn draw_selection_handlers_draw_the_selected_items<E: Engine>() {
@@ -1653,6 +1694,11 @@ macro_rules! engine_tests {
             #[test]
             fn draw_handlers_draw_where_the_view_shows_the_items() {
                 super::draw_handlers_draw_where_the_view_shows_the_items::<$engine>();
+            }
+
+            #[test]
+            fn draw_handlers_record_vectors() {
+                super::draw_handlers_record_vectors::<$engine>();
             }
 
             #[test]
