@@ -2,11 +2,11 @@
 //! Paper.js's host interface, loading only what scripts touch, and whose changes go back as one
 //! `document.patch` of that document. The active document's project is the scope's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
-use vectorcraft_doc::{Document, Node, NodeId, NodeKind, Selection};
+use vectorcraft_doc::{AnchorRef, Document, Node, NodeId, NodeKind, Selection};
 
 use crate::effects;
 use crate::host::{Columns, TYPE_NAMES, definition_json, definition_keys, flags, item_json};
@@ -65,6 +65,14 @@ pub struct Patch<H> {
     created: Vec<String>,
 }
 
+/// What a project has selected, as the app keeps a selection: the objects, and of the paths with
+/// selected segments, their anchors (a path selected whole has none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selected {
+    pub objects: BTreeSet<NodeId>,
+    pub anchors: BTreeMap<NodeId, BTreeSet<AnchorRef>>,
+}
+
 /// A runtime's projects over VectorCraft's documents.
 pub trait Documents<E: Engine> {
     /// A runtime whose projects can read VectorCraft's documents, and whose scripts' effects are
@@ -82,8 +90,8 @@ pub trait Documents<E: Engine> {
     /// Lets go of the document `uid`, which closed: its project is removed, and its items with it.
     fn unbind(&mut self, uid: u64) -> Result<(), Error>;
 
-    /// The objects selected in `scope`'s project, as the script left them.
-    fn selected_ids(&mut self, scope: &Scope<E::Handle>) -> Result<BTreeSet<NodeId>, Error>;
+    /// What's selected in `scope`'s project, as the script left it.
+    fn selected(&mut self, scope: &Scope<E::Handle>) -> Result<Selected, Error>;
 
     /// Takes the changes the projects logged since the last call, as a patch of each document
     /// that changed, the active one's first.
@@ -174,13 +182,22 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         }
     }
 
-    fn selected_ids(&mut self, scope: &Scope<E::Handle>) -> Result<BTreeSet<NodeId>, Error> {
+    fn selected(&mut self, scope: &Scope<E::Handle>) -> Result<Selected, Error> {
         self.engine().with_call(|call| {
-            // In one call, as it may be large:
+            // Each in one call, as it may be large:
             let project = object(call, scope.handle(), "project")?;
-            let keys = crate::call_bundle(call, "getSelectedKeys", &[Value::Js(project)])?;
-            let keys: Vec<f64> = serde_json::from_str(&call.to_string(&keys)?).map_err(|e| Error::Script(format!("reading the selection: {e}")))?;
-            Ok(keys.into_iter().map(|key| NodeId(key as u64)).collect())
+            let mut read = |native: &str| {
+                let json = crate::call_bundle(call, native, &[Value::Js(project.clone())])?;
+                call.to_string(&json)
+            };
+            let parse = |e: serde_json::Error| Error::Script(format!("reading the selection: {e}"));
+            let keys: Vec<f64> = serde_json::from_str(&read("getSelectedKeys")?).map_err(parse)?;
+            let segments: Vec<(f64, Vec<AnchorRef>)> = serde_json::from_str(&read("getSelectedSegments")?).map_err(parse)?;
+            let anchors: BTreeMap<NodeId, BTreeSet<AnchorRef>> =
+                segments.into_iter().map(|(key, segments)| (NodeId(key as u64), segments.into_iter().collect())).collect();
+            // A compound path whose own paths have selected segments is selected:
+            let objects = keys.into_iter().map(|key| NodeId(key as u64)).chain(anchors.keys().copied()).collect();
+            Ok(Selected { objects, anchors })
         })
     }
 
