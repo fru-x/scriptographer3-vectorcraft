@@ -2014,3 +2014,11 @@ function onMouseDown(event) {
 }"#
     ));
 }
+
+/// A regex holding a quote doesn't hide a handler on its own line, nor turn a later comment
+/// into a tool.
+#[test]
+fn a_regex_with_a_quote_does_not_hide_a_handler_on_its_line() {
+    assert!(crate::scripts::is_tool(r#"var re = /"/; tool.onMouseDown = function(event) {}"#));
+    assert!(!crate::scripts::is_tool("var re = /'/;\n// tool.onMouseDown\nconsole.log('x')"));
+}

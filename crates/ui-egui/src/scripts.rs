@@ -449,17 +449,29 @@ fn without_comments_and_strings(source: &str) -> String {
             }
             '"' | '\'' => {
                 let quote = c;
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        chars.next();
-                    } else if c == quote {
+                let mut body = String::new();
+                let mut closed = false;
+                while let Some(next) = chars.next() {
+                    if next == '\\' {
+                        body.push(next);
+                        if let Some(escaped) = chars.next() {
+                            body.push(escaped);
+                        }
+                    } else if next == quote {
+                        closed = true;
                         break;
-                    } else if c == '\n' {
-                        // A string can't hold a newline, so this quote opened a regular expression's
-                        // character class, or one that never closes: the code after it counts.
-                        out.push('\n');
+                    } else if next == '\n' {
+                        // A string can't hold a newline: this quote opened a regular expression's
+                        // character class, or one that never closes. The rest of the line is code.
+                        body.push(next);
                         break;
+                    } else {
+                        body.push(next);
                     }
+                }
+                if !closed {
+                    out.push(quote);
+                    out.push_str(&body);
                 }
             }
             '`' => {
