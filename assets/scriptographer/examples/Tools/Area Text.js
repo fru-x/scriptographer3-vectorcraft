@@ -14,7 +14,7 @@ text.justification = 'justify';
 text.paragraphs[1].fillColor = '#c04';
 
 // Centered text in a circle:
-var circle = new AreaText(new Path.Circle({
+var circle = new AreaText(Path.circle({
 	center: [640, 200],
 	radius: 140
 }));
@@ -37,7 +37,7 @@ guides.strokeColor = '#ddd';
 guides.sendToBack();
 
 // A circle above the columns, which pushes their text aside:
-var wrap = new Path.Circle({
+var wrap = Path.circle({
 	center: [250, 170],
 	radius: 50,
 	fillColor: '#048',

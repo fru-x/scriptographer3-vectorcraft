@@ -227,9 +227,9 @@ fn scripts_link_text_on_paths<E: Engine>() {
     run::<E>(
         &mut s,
         &format!(
-            "var first = new PathText(new Path.Line([20, 300], [80, 300]))\n\
+            "var first = new PathText(Path.line([20, 300], [80, 300]))\n\
              first.content = {story:?}\n\
-             first.link(new PathText(new Path.Line([20, 350], [380, 350])))"
+             first.link(new PathText(Path.line([20, 350], [380, 350])))"
         ),
     );
     let threads = threads(&s);
@@ -515,7 +515,7 @@ fn scripts_make_new_text<E: Engine>() {
 /// Text a script makes on a path stays out of threads, as Scriptographer's tutorial makes it.
 fn scripts_make_text_on_a_path<E: Engine>() {
     let (mut s, ..) = document();
-    run::<E>(&mut s, "var textItem = new PathText(new Path.Circle(new Point(100, 100), 25))\ntextItem.content = 'This text runs along the path.'");
+    run::<E>(&mut s, "var textItem = new PathText(Path.circle(new Point(100, 100), 25))\ntextItem.content = 'This text runs along the path.'");
     let layer = s.active().unwrap().doc.layers[0].clone();
     let texts: Vec<String> = layer
         .children()

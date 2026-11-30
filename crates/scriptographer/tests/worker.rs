@@ -99,8 +99,8 @@ fn a_script_stopped_in_a_host_call_stops() {
 fn adding_to_a_big_layer_is_quick() {
     let mut s = session();
     let worker = spawn();
-    let script = "for (var i = 0; i < 40000; i++) new Path.Circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
-                  function onFrame() { new Path.Circle([0, 0], 1) }";
+    let script = "for (var i = 0; i < 40000; i++) Path.circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
+                  function onFrame() { Path.circle([0, 0], 1) }";
     send(&s, &worker, Work::Execute(script.into()));
     assert_eq!(settle(&mut s, &worker), None);
     // The first frame reads the layer's children into the project:
@@ -120,7 +120,7 @@ fn adding_to_a_big_layer_is_quick() {
 fn adding_on_top_of_a_big_layer_leaves_its_children_out() {
     let mut s = session();
     let worker = spawn();
-    let script = "for (var i = 0; i < 40000; i++) new Path.Circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
+    let script = "for (var i = 0; i < 40000; i++) Path.circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
                   var layer = project.activeLayer\n\
                   function onFrame() { for (var i = 0; i < 2; i++) globalThis.below ? layer.insertChild(0, new Path()) : new Path() }";
     send(&s, &worker, Work::Execute(script.into()));
@@ -264,7 +264,7 @@ fn a_document_that_closes_during_a_dialog_takes_its_project() {
 fn text_on_a_path_keeps_its_path_when_the_app_changes_it() {
     let mut s = session();
     let worker = spawn();
-    let script = "var path = new Path.Circle([100, 100], 25)\n\
+    let script = "var path = Path.circle([100, 100], 25)\n\
                   var text = new PathText(path)\n\
                   text.content = 'This text runs along the path.'\n\
                   function onFrame() { path.position += [10, 0] }";
@@ -293,7 +293,7 @@ fn text_on_a_path_keeps_its_path_when_the_app_changes_it() {
 fn new_text_takes_the_text_style_and_new_paths_the_current_style() {
     let mut s = session();
     let worker = spawn();
-    send(&s, &worker, Work::Execute("new Path.Rectangle([0, 0], [10, 10])\nnew PointText({ point: [20, 20], content: 'Hi' })".into()));
+    send(&s, &worker, Work::Execute("Path.rectangle([0, 0], [10, 10])\nnew PointText({ point: [20, 20], content: 'Hi' })".into()));
     assert_eq!(settle(&mut s, &worker), None);
     let st = s.active().unwrap();
     let nodes = st.doc.layers[0].children().unwrap();
