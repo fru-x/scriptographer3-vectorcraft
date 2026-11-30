@@ -125,8 +125,8 @@ pub(crate) fn natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E:
     ];
     let natives: Vec<(&str, HostFunction<E::Handle>)> = vec![
         ("create", create),
-        ("width", |call, this, _| Ok(Value::Number(f64::from(with_pixmap(call, this, |p| p.width())?)))),
-        ("height", |call, this, _| Ok(Value::Number(f64::from(with_pixmap(call, this, |p| p.height())?)))),
+        ("width", |call, this, _| Ok(Value::Number(f64::from(with_surface(call, this, |s| s.size().0)?)))),
+        ("height", |call, this, _| Ok(Value::Number(f64::from(with_surface(call, this, |s| s.size().1)?)))),
         ("resize", resize),
         ("encode", encode),
         ("setOpaque", |call, this, _| with_surface(call, this, |surface| surface.set_opaque(true)).map(|()| Value::Undefined)),
@@ -259,16 +259,18 @@ pub(crate) fn store_paint<H>(call: &mut dyn Call<H>, paint: Paint) -> Result<Val
 }
 
 /// `f` with the pixels of the canvas `this` is, what was drawn rendered onto them.
-fn with_pixmap<H, R>(call: &mut dyn Call<H>, this: &Value<H>, f: impl FnOnce(&mut Pixmap) -> R) -> Result<R, Error> {
-    with_surface(call, this, |surface| {
-        surface.flush();
-        f(&mut surface.pixmap)
-    })
+fn with_pixmap<H, R>(call: &mut dyn Call<H>, this: &Value<H>, f: impl FnOnce(&Pixmap) -> R) -> Result<R, Error> {
+    with_surface(call, this, |surface| f(surface.pixmap()))
 }
 
 /// The pixels of `image`, the slot of a canvas or an `ImageBitmap`, as they are now.
 pub(crate) fn image_pixels<H>(call: &mut dyn Call<H>, image: &Value<H>) -> Result<Arc<Pixmap>, Error> {
     with_pixmap(call, image, |pixmap| Arc::new(pixmap.clone())).map_err(|_| Error::Type("the image isn't a canvas".into()))
+}
+
+/// What's drawn on the canvas `image`, the canvas left cleared; none when nothing is.
+pub(crate) fn take_drawn<H>(call: &mut dyn Call<H>, image: &Value<H>) -> Result<Option<drawing::Drawn>, Error> {
+    with_surface(call, image, Surface::take_drawn)
 }
 
 /// Setting `canvas.width` or `height`: the canvas is cleared to that size and its state reset, as
@@ -382,8 +384,7 @@ fn put_image_data<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Val
     }
     let (dx, dy) = (dx.round() as i64, dy.round() as i64);
     with_surface(call, this, |surface| {
-        surface.flush();
-        let pixmap = &mut surface.pixmap;
+        let pixmap = surface.pixmap_mut();
         for row in y0..y1 {
             for column in x0..x1 {
                 let (px, py) = (dx + column as i64, dy + row as i64);
