@@ -70,8 +70,7 @@ pub(crate) fn create<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &
     } else {
         render(pixels, width, height, transform, smooth)
     };
-    let mut surface = Surface::new(0, 0);
-    surface.pixmap = pixmap;
+    let surface = Surface::of(pixmap, false);
     crate::canvas::with_canvases(call, |canvases| Value::Number(store(&mut canvases.surfaces, surface) as f64))
 }
 

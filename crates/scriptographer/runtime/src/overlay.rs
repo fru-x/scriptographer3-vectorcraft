@@ -1,8 +1,8 @@
 //! The overlay of the items' draw handlers (`onDraw`, `onDrawSelection`, on items or on their
 //! classes), which the app shows over the document: once a script's work is done, Paper.js's
-//! hosted `project.draw()` draws them into a canvas of the view's size (core's `src/overlay.js`),
-//! whose pixels the app shows until the next work draws them again, moved with the view as it
-//! pans and zooms meanwhile.
+//! hosted `project.draw()` draws them into a canvas of the view's size (core's `src/overlay.js`).
+//! The canvas renders only the area they drew, whose pixels the app shows until the next work
+//! draws them again, moved with the view as it pans and zooms meanwhile.
 
 use std::sync::Arc;
 
@@ -20,15 +20,28 @@ pub struct View {
     pub matrix: [f64; 6],
 }
 
-/// What the draw handlers drew for `view`: its pixels, premultiplied RGBA, of the view's size in
-/// device pixels.
+/// What the draw handlers drew for `view`: the pixels of the area they drew, premultiplied RGBA,
+/// at `origin` in the view, in device pixels.
 #[derive(Clone, Debug)]
 pub struct Overlay {
     pub view: View,
+    pub origin: (u16, u16),
     pixels: Arc<Pixmap>,
 }
 
 impl Overlay {
+    /// The pixel at `(x, y)` in the view, in device pixels: transparent outside the area drawn.
+    pub fn pixel(&self, x: u16, y: u16) -> [u8; 4] {
+        let (Some(x), Some(y)) = (x.checked_sub(self.origin.0), y.checked_sub(self.origin.1)) else {
+            return [0; 4];
+        };
+        if x >= self.width() || y >= self.height() {
+            return [0; 4];
+        }
+        let at = (usize::from(y) * usize::from(self.width()) + usize::from(x)) * 4;
+        self.rgba()[at..at + 4].try_into().unwrap_or([0; 4])
+    }
+
     pub fn width(&self) -> u16 {
         self.pixels.width()
     }
@@ -43,7 +56,8 @@ impl Overlay {
 }
 
 impl<E: Engine> Runtime<E> {
-    /// What the draw handlers of `project` draw for `view`; none when nothing there draws.
+    /// What the draw handlers of `project` draw for `view`; none when nothing there draws, or
+    /// they draw nothing.
     pub fn draw_overlay(&mut self, project: &E::Handle, view: View) -> Result<Option<Overlay>, Error> {
         let paper = &self.paper;
         self.engine.with_call(|call| {
@@ -54,8 +68,15 @@ impl<E: Engine> Runtime<E> {
             if matches!(drawn, Value::Null | Value::Undefined) {
                 return Ok(None);
             }
-            let pixels = crate::bitmap::pixels(call, &drawn)?;
-            Ok(Some(Overlay { view, pixels }))
+            // A browser's realm gives `ImageData` of the whole view.
+            let (pixels, origin) = match drawn {
+                Value::Js(_) => (crate::bitmap::pixels(call, &drawn)?, (0, 0)),
+                _ => match crate::canvas::take_drawn(call, &drawn)? {
+                    Some(drawn) => (Arc::new(drawn.pixels), drawn.origin),
+                    None => return Ok(None),
+                },
+            };
+            Ok(Some(Overlay { view, origin, pixels }))
         })
     }
 }

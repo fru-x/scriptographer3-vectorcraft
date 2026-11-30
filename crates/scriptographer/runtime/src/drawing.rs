@@ -6,10 +6,11 @@
 //! `globalCompositeOperation`, shadows, and `filter`'s `blur()` and `drop-shadow()` (its other
 //! functions are kept but change nothing: vello_cpu has no colour filters yet).
 //!
-//! A canvas collects what it draws in a vello_cpu scene and renders it onto its pixels only when
-//! they're read ([`Surface::flush`]): drawing many paths costs one render. As the standard has it,
-//! a path's points are transformed when they're added, a stroke's width by the transform when it's
-//! stroked, and gradients and patterns are in the coordinates of the transform when they paint.
+//! A canvas keeps what it draws, with the area each drawing covers, and renders it onto its pixels
+//! only when they're read: drawing many paths costs one render, and the overlay renders only the
+//! area drawn ([`Surface::take_drawn`]). As the standard has it, a path's points are transformed
+//! when they're added, a stroke's width by the transform when it's stroked, and gradients and
+//! patterns are in the coordinates of the transform when they paint.
 //! The context's properties (`fillStyle`, `lineWidth`, …) are kept with its surface, as the
 //! script gave them; `save()` keeps them with the transform, clip and dashes. Each canvas, path,
 //! gradient and pattern is a slot of the runtime's (`crate::canvas::Canvases`), which its object in
@@ -286,9 +287,11 @@ pub(crate) fn css_length(text: &str, em: f64) -> Option<f64> {
 
 /// A canvas's pixels and drawing state.
 pub(crate) struct Surface<H> {
-    pub pixmap: Pixmap,
-    /// What's drawn since the pixels were last rendered.
-    scene: Option<RenderContext>,
+    pixmap: Pixmap,
+    /// Whether the pixels are all transparent, so what's drawn needn't start from them.
+    blank: bool,
+    /// What's drawn since the pixels were last rendered, in order.
+    drawings: Vec<Drawing>,
     /// The current path, in pixels.
     path: BezPath,
     transform: Affine,
@@ -311,9 +314,15 @@ struct Saved<H> {
 
 impl<H> Surface<H> {
     pub(crate) fn new(width: u16, height: u16) -> Self {
+        Self::of(Pixmap::new(width, height), true)
+    }
+
+    /// A surface with `pixmap` as its pixels.
+    pub(crate) fn of(pixmap: Pixmap, blank: bool) -> Self {
         Self {
-            pixmap: Pixmap::new(width, height),
-            scene: None,
+            pixmap,
+            blank,
+            drawings: Vec::new(),
             path: BezPath::new(),
             transform: Affine::IDENTITY,
             clips: Vec::new(),
@@ -324,13 +333,62 @@ impl<H> Surface<H> {
         }
     }
 
+    /// The pixels, with what's drawn rendered onto them.
+    pub(crate) fn pixmap(&mut self) -> &Pixmap {
+        self.flush();
+        &self.pixmap
+    }
+
+    /// The pixels, with what's drawn rendered onto them, to change.
+    pub(crate) fn pixmap_mut(&mut self) -> &mut Pixmap {
+        self.flush();
+        self.blank = false;
+        &mut self.pixmap
+    }
+
+    pub(crate) fn size(&self) -> (u16, u16) {
+        (self.pixmap.width(), self.pixmap.height())
+    }
+
     /// Renders what's drawn onto the pixels.
-    pub(crate) fn flush(&mut self) {
-        if let Some(mut scene) = self.scene.take() {
-            scene.flush();
-            scene.render(&mut self.pixmap, &mut Resources::default());
-            self.keep_opaque();
+    fn flush(&mut self) {
+        if self.drawings.is_empty() {
+            return;
         }
+        let canvas = self.canvas();
+        let backdrop = self.take_backdrop();
+        let drawings = std::mem::take(&mut self.drawings);
+        render(drawings, &mut self.pixmap, canvas, canvas, backdrop, self.opaque);
+        self.blank = false;
+    }
+
+    /// What's drawn and the pixels under it, as the pixels of the area they cover and that area's
+    /// origin; the canvas is cleared. None when nothing is drawn: the overlay's pixels, without
+    /// rendering or copying the rest of the canvas.
+    pub(crate) fn take_drawn(&mut self) -> Option<Drawn> {
+        let canvas = self.canvas();
+        let area = if self.blank { self.drawings.iter().map(|d| d.bounds).reduce(|a, b| a.union(b))?.intersect(canvas).expand() } else { canvas };
+        if area.is_zero_area() {
+            self.clear();
+            return None;
+        }
+        let mut pixmap = Pixmap::new(area.width() as u16, area.height() as u16);
+        let backdrop = self.take_backdrop();
+        render(std::mem::take(&mut self.drawings), &mut pixmap, area, canvas, backdrop, self.opaque);
+        self.clear();
+        Some(Drawn { pixels: pixmap, origin: (area.x0 as u16, area.y0 as u16) })
+    }
+
+    /// The pixels, for what's drawn to start from, the canvas left with blank ones; none when
+    /// they're blank.
+    fn take_backdrop(&mut self) -> Option<Arc<Pixmap>> {
+        let (width, height) = self.size();
+        (!self.blank).then(|| Arc::new(std::mem::replace(&mut self.pixmap, Pixmap::new(width, height))))
+    }
+
+    /// Its size, in pixels.
+    fn canvas(&self) -> Rect {
+        Rect::new(0.0, 0.0, f64::from(self.pixmap.width()), f64::from(self.pixmap.height()))
     }
 
     /// Cleared to `width` × `height`, its state reset, as setting a canvas's size does.
@@ -342,8 +400,11 @@ impl<H> Surface<H> {
 
     /// Its pixels cleared, and what's drawn but not rendered dropped; its state as it is.
     pub(crate) fn clear(&mut self) {
-        self.scene = None;
-        self.pixmap = Pixmap::new(self.pixmap.width(), self.pixmap.height());
+        self.drawings.clear();
+        if !self.blank {
+            self.pixmap = Pixmap::new(self.pixmap.width(), self.pixmap.height());
+            self.blank = true;
+        }
         self.keep_opaque();
     }
 
@@ -353,91 +414,152 @@ impl<H> Surface<H> {
         self.keep_opaque();
     }
 
-    /// An opaque canvas's pixels composited onto black: as they're premultiplied, at full alpha.
+    /// An opaque canvas's pixels composited onto black, after they were set.
     pub(crate) fn keep_opaque(&mut self) {
         if self.opaque {
-            for [_, _, _, alpha] in self.pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>().0 {
-                *alpha = 255;
-            }
+            make_opaque(self.pixmap_mut());
         }
     }
 
-    /// The scene, which starts from the pixels as they are: composite operations other than
-    /// `source-over` need what's there.
-    fn scene(&mut self) -> &mut RenderContext {
-        let (width, height) = (self.pixmap.width(), self.pixmap.height());
-        let pixmap = &self.pixmap;
-        self.scene.get_or_insert_with(|| {
-            // On the script's thread: the app's renderer turns on vello_cpu's threads, which a
-            // canvas doesn't need, and with which filters don't work.
-            let settings = RenderSettings { num_threads: 0, ..RenderSettings::default() };
-            let mut scene = RenderContext::new_with(width, height, settings);
-            // Pixel for pixel: unscaled, sampled at the pixels' centres.
-            let sampler = ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Low, alpha: 1.0 };
-            scene.set_paint(vello_cpu::Image { image: vello_cpu::ImageSource::Pixmap(Arc::new(pixmap.clone())), sampler });
-            scene.fill_rect(&Rect::new(0.0, 0.0, f64::from(width), f64::from(height)));
-            scene
-        })
-    }
-
-    /// Draws with `draw` inside the clips, as `compositing` has it.
-    /// `draw` draws with its transforms after the one it's given: the shadow's offset, then none.
-    fn draw(&mut self, compositing: &Compositing, mut draw: impl FnMut(&mut RenderContext, Affine)) {
+    /// Draws with `draw` inside the clips, as `compositing` has it, where it changes no pixels
+    /// outside `bounds` (in pixels) but for its shadow and filters. `draw` draws with its
+    /// transforms after the one it's given. Kept until the pixels are read.
+    fn draw(&mut self, compositing: &Compositing, bounds: Rect, draw: impl Fn(&mut RenderContext, Affine) + 'static) {
         let (width, height) = (f64::from(self.pixmap.width()), f64::from(self.pixmap.height()));
         if width == 0.0 || height == 0.0 {
             return;
         }
-        let filters: Vec<Filter> = compositing.effects.iter().filter_map(|e| e.filter(width, height)).collect();
         let shadow = compositing.shadow.filter(Shadow::shows);
-        let clips = self.clips.clone();
-        let scene = self.scene();
+        // How far filters, the shadow and antialiasing reach, as standard deviations reach 3 times
+        // theirs; and no farther than the clips.
+        let spread = |bounds: Rect, blur: f64, offset: Vec2| {
+            let blur = 3.0 * blur.min(MAX_BLUR);
+            bounds.union((bounds + offset).inflate(blur, blur))
+        };
+        let mut bounds = compositing.effects.iter().fold(bounds, |bounds, effect| match *effect {
+            Effect::Blur(blur) => spread(bounds, blur, Vec2::ZERO),
+            Effect::Shadow { dx, dy, blur, .. } => spread(bounds, blur, Vec2::new(dx, dy)),
+        });
+        if let Some(shadow) = shadow {
+            bounds = spread(bounds, shadow.blur, shadow.offset);
+        }
+        let bounds = self.clips.iter().fold(bounds.inflate(1.0, 1.0), |bounds, (clip, _)| bounds.intersect(clip.bounding_box()));
+        self.drawings.push(Drawing {
+            draw: Box::new(draw),
+            clips: self.clips.clone(),
+            alpha: compositing.alpha,
+            blend: compositing.blend,
+            filters: compositing.effects.iter().filter_map(|e| e.filter(width, height)).collect(),
+            shadow,
+            bounds,
+        });
+    }
+}
+
+/// The pixels of the area of a canvas that's drawn on, and that area's origin, in pixels.
+pub(crate) struct Drawn {
+    pub pixels: Pixmap,
+    pub origin: (u16, u16),
+}
+
+/// What a drawing draws with, from the transform it's given on.
+type Draw = Box<dyn Fn(&mut RenderContext, Affine)>;
+
+/// A drawing kept until the canvas's pixels are read: how [`Surface::draw`] was given it.
+struct Drawing {
+    draw: Draw,
+    clips: Vec<(BezPath, Fill)>,
+    alpha: f32,
+    blend: BlendMode,
+    filters: Vec<Filter>,
+    shadow: Option<Shadow>,
+    /// Where it can change pixels, in pixels.
+    bounds: Rect,
+}
+
+impl Drawing {
+    /// Renders it into `scene` through `offset`, from the canvas, whose rectangle is `canvas`.
+    fn render(&self, scene: &mut RenderContext, offset: Affine, canvas: Rect) {
         // Clips and filters are in pixels.
-        scene.reset_transform();
-        for (clip, rule) in &clips {
+        scene.set_transform(offset);
+        for (clip, rule) in &self.clips {
             scene.set_fill_rule(*rule);
             scene.push_clip_layer(clip);
         }
         // The innermost layer's filter applies first.
-        let mut filtered = |scene: &mut RenderContext, offset| {
-            for filter in filters.iter().rev() {
+        let filtered = |scene: &mut RenderContext, offset| {
+            for filter in self.filters.iter().rev() {
                 scene.push_filter_layer(filter.clone());
             }
-            draw(scene, offset);
-            for _ in &filters {
+            (self.draw)(scene, offset);
+            for _ in &self.filters {
                 scene.pop_layer();
             }
         };
-        if let Some(shadow) = shadow {
+        if let Some(shadow) = self.shadow {
             // Composited as the drawing is, the drawing moved, in the shadow's colour where it
             // covers, then blurred.
-            scene.push_layer(None, Some(compositing.blend), Some(compositing.alpha), None, None);
+            scene.push_layer(None, Some(self.blend), Some(self.alpha), None, None);
             if shadow.blur > 0.0 {
                 let blur = FilterPrimitive::GaussianBlur { std_deviation: shadow.blur.min(MAX_BLUR) as f32, edge_mode: EdgeMode::None };
                 scene.push_filter_layer(Filter::from_primitive(blur));
             }
-            filtered(scene, Affine::translate(shadow.offset));
-            scene.reset_transform();
+            filtered(scene, offset * Affine::translate(shadow.offset));
+            scene.set_transform(offset);
             scene.reset_paint_transform();
             scene.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
             scene.set_paint(shadow.color);
-            scene.fill_rect(&Rect::new(0.0, 0.0, width, height));
+            scene.fill_rect(&canvas);
             scene.pop_layer();
             if shadow.blur > 0.0 {
                 scene.pop_layer();
             }
             scene.pop_layer();
         }
-        let layered = compositing.alpha < 1.0 || compositing.blend != BlendMode::default() || !filters.is_empty();
+        let layered = self.alpha < 1.0 || self.blend != BlendMode::default() || !self.filters.is_empty();
         if layered {
-            scene.push_layer(None, Some(compositing.blend), Some(compositing.alpha), None, None);
+            scene.push_layer(None, Some(self.blend), Some(self.alpha), None, None);
         }
-        filtered(scene, Affine::IDENTITY);
+        filtered(scene, offset);
         if layered {
             scene.pop_layer();
         }
-        for _ in &clips {
+        for _ in &self.clips {
             scene.pop_layer();
         }
+    }
+}
+
+/// Renders `drawings` over `backdrop`, the canvas's pixels, into `target`, which shows `area` of
+/// the canvas.
+fn render(drawings: Vec<Drawing>, target: &mut Pixmap, area: Rect, canvas: Rect, backdrop: Option<Arc<Pixmap>>, opaque: bool) {
+    // On the script's thread: the app's renderer turns on vello_cpu's threads, which a canvas
+    // doesn't need, and with which filters don't work.
+    let settings = RenderSettings { num_threads: 0, ..RenderSettings::default() };
+    let mut scene = RenderContext::new_with(target.width(), target.height(), settings);
+    let offset = Affine::translate((-area.x0, -area.y0));
+    if let Some(backdrop) = backdrop {
+        // Composite operations other than `source-over` need what's there. Pixel for pixel:
+        // unscaled, sampled at the pixels' centres.
+        let sampler = ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Low, alpha: 1.0 };
+        scene.set_transform(offset);
+        scene.set_paint(vello_cpu::Image { image: vello_cpu::ImageSource::Pixmap(backdrop), sampler });
+        scene.fill_rect(&canvas);
+    }
+    for drawing in drawings {
+        drawing.render(&mut scene, offset, canvas);
+    }
+    scene.flush();
+    scene.render(&mut *target, &mut Resources::default());
+    if opaque {
+        make_opaque(target);
+    }
+}
+
+/// `pixmap` composited onto black: as its pixels are premultiplied, at full alpha.
+fn make_opaque(pixmap: &mut Pixmap) {
+    for [_, _, _, alpha] in pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>().0 {
+        *alpha = 255;
     }
 }
 
@@ -868,7 +990,7 @@ pub(crate) fn restore<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: 
 /// `reset()`: as a new canvas, its pixels cleared.
 pub(crate) fn reset<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
     surface(call, this, |s| {
-        let (width, height) = (s.pixmap.width(), s.pixmap.height());
+        let (width, height) = s.size();
         s.resize(width, height);
     })?;
     Ok(Value::Undefined)
@@ -1246,7 +1368,7 @@ fn fill_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, key: &str, path:
     let smooth = !matches!(property_value(call, this, "imageSmoothingEnabled")?, Value::Bool(false));
     surface(call, this, |s| {
         let transform = s.transform;
-        s.draw(&compositing, |scene, offset| {
+        s.draw(&compositing, path.bounding_box(), move |scene, offset| {
             scene.set_transform(offset);
             scene.set_fill_rule(rule);
             painted(scene, &style, transform, smooth, |scene| scene.fill_path(&path));
@@ -1294,6 +1416,16 @@ fn dashes_within(mut stroke: Stroke, path: &BezPath) -> Stroke {
     stroke
 }
 
+/// The bounds of `path` (in user space) stroked with `stroke` through `transform`, in pixels:
+/// widened by the farthest a stroke reaches from the path, at miter joins and square caps.
+fn stroke_bounds(path: &BezPath, stroke: &Stroke, transform: Affine) -> Rect {
+    let reach = if stroke.join == Join::Miter { stroke.miter_limit.max(std::f64::consts::SQRT_2) } else { std::f64::consts::SQRT_2 };
+    // The transform's largest scale is at most the root of its coefficients' squares' sum.
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let half = stroke.width / 2.0 * reach * (a * a + b * b + c * c + d * d).sqrt();
+    (transform * path.clone()).bounding_box().inflate(half, half)
+}
+
 /// Strokes `path` (in pixels) with `strokeStyle`, its line in the current user space.
 fn stroke_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, path: BezPath) -> Result<(), Error> {
     let Some(style) = style(call, this, "strokeStyle")? else {
@@ -1313,7 +1445,8 @@ fn stroke_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, path: BezPath)
         }
         let path = transform.inverse() * path;
         let stroke = dashes_within(stroke, &path);
-        s.draw(&compositing, |scene, offset| {
+        let bounds = stroke_bounds(&path, &stroke, transform);
+        s.draw(&compositing, bounds, move |scene, offset| {
             scene.set_transform(offset * transform);
             scene.set_stroke(stroke.clone());
             painted(scene, &style, Affine::IDENTITY, smooth, |scene| scene.stroke_path(&path));
@@ -1443,9 +1576,15 @@ pub(crate) fn clear_rect<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args
     if let Some([x, y, w, h]) = finite(args, 0) {
         surface(call, this, |s| {
             let path = rect_path(s, x, y, w, h);
+            // A rectangle over the whole canvas clears it, and what's drawn before goes unrendered.
+            let [_, b, c, _, _, _] = s.transform.as_coeffs();
+            if b == 0.0 && c == 0.0 && s.clips.is_empty() && path.bounding_box().contains_rect(s.canvas()) {
+                s.clear();
+                return;
+            }
             // Removing an opaque rectangle's coverage leaves only it transparent.
             let clearing = Compositing { alpha: 1.0, blend: BlendMode::new(Mix::Normal, Compose::DestOut), effects: Vec::new(), shadow: None };
-            s.draw(&clearing, |scene, offset| {
+            s.draw(&clearing, path.bounding_box(), move |scene, offset| {
                 scene.set_transform(offset);
                 scene.set_fill_rule(Fill::NonZero);
                 scene.set_paint(Color::BLACK);
@@ -1546,7 +1685,7 @@ pub(crate) fn draw_image<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args
     surface(call, this, |s| {
         let transform = s.transform;
         let path = transform * shown.to_path(0.1);
-        s.draw(&compositing, |scene, offset| {
+        s.draw(&compositing, path.bounding_box(), move |scene, offset| {
             scene.set_transform(offset);
             scene.set_fill_rule(Fill::NonZero);
             let pattern = Pattern { pixels: pixels.clone(), repeat: (false, false), transform: Affine::IDENTITY };
