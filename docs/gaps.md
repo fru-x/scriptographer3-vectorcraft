@@ -81,6 +81,7 @@ Artboard Options forwards the active Artboard tool's Scale Artwork with Artboard
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-30 | minor | G6: Scriptographer's tool scripts get the plain keys typed on the canvas before the app, which waits for their answer as for `document` listeners: the keys a handler prevents (returning `false` or calling `event.preventDefault()`) go no further, the others reach the app's shortcuts, so single-key tool shortcuts keep working with a script tool; estimate unchanged. |
 | 2026-10-30 | minor | G6: Scriptographer's items draw over the document: Paper.js's hosted `project.draw()` (Paper.js #2497) runs their `onDraw` and `onDrawSelection` handlers, and their classes', into a canvas of the view's size after each piece of a script's work, which the app shows moved with the view until they draw again for it; estimate unchanged. |
 | 2026-10-27 | minor | G6: Scriptographer's scripts have `location`, their file's URL, which relative URLs resolve against; `fetch()` and `XMLHttpRequest` read `file:` URLs; `Image` loads through them, and rasters of images go in once loaded; estimate unchanged. |
 | 2026-10-27 | minor | G6: Scriptographer's scripts read the document's images as `Raster`s, their pixels decoded once read (Paper.js #2480), and the pixels they change and the rasters they make go in as embedded PNG images; `new Raster(url)` outside a browser noted as missing; estimate unchanged. |
