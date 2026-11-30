@@ -9376,6 +9376,8 @@ var paper = (function() {
 			return this;
 		}
 		_set(key, value) {
+			// Scriptographer's `NoColor` (patched here, vendored): it leaves no paint.
+			if (value && value._noColor) value = null;
 			const owner = this.#owner;
 			const styles = owner?._getStyles(this, key, true);
 			if (styles) Style._apply(styles, key, value);
