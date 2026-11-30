@@ -1838,6 +1838,41 @@ fn a_click_into_the_panel_gives_it_the_keys() {
     assert_eq!(app.key_panel, None);
 }
 
+/// A script just made below the panel's height comes into view: the tree scrolls to it.
+#[test]
+fn a_script_just_made_comes_into_view() {
+    use crate::panels::scriptographer::ID;
+    let (mut app, _) = app();
+    let folder = TempFolder::new("made");
+    for i in 0..30 {
+        std::fs::write(folder.0.join(format!("s{i:02}.js")), "print('x')").unwrap();
+    }
+    let inside = folder.0.clone();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Scripts")];
+    app.run("window.panel", json!({ "panel": ID })).unwrap();
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let state = |key: &str| egui::Id::unique(("panel-state", key));
+    ctx.data_mut(|d| d.insert_temp(state("scriptographer-open"), std::collections::BTreeSet::from([inside.clone()])));
+    // The time advances, so the scroll's animation runs as it does in the app's frames.
+    let frame = |app: &mut VectorcraftApp, time: f64| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| crate::panels::scriptographer::show(app, ui));
+        out.textures_delta.clear();
+        crate::tests_removeanchors::shapes_text(&out.shapes.iter().map(|c| c.shape.clone()).collect::<Vec<_>>())
+    };
+    frame(&mut app, 0.0);
+    app.run("ui.scriptographerNewScript", json!({ "folder": inside, "name": "zz-new.js" })).unwrap();
+    let before = crate::tests_removeanchors::at(&frame(&mut app, 0.02), "zz-new.js");
+    let mut texts = Vec::new();
+    for step in 0..30 {
+        texts = frame(&mut app, 0.04 + f64::from(step) / 60.0);
+    }
+    let at = crate::tests_removeanchors::at(&texts, "zz-new.js");
+    assert!(at.y < before.y - 200.0, "the tree scrolled up to the new script: {} → {}", before.y, at.y);
+}
+
 /// A script reads and writes the system clipboard through the app, with no dialog: its text goes
 /// out as a text field copies it.
 #[test]
