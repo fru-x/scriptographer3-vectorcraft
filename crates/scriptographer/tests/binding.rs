@@ -60,7 +60,7 @@ fn writes_changes_back_as_one_undo_step<E: Engine>() {
         "var layer = project.activeLayer\n\
          layer.firstChild.fillColor = 'red'\n\
          layer.lastChild.position += [100, 0]\n\
-         new Path.Circle({ center: [200, 150], radius: 10, fillColor: 'blue' })",
+         Path.circle({ center: [200, 150], radius: 10, fillColor: 'blue' })",
     );
     let fill = |n: &Node| n.appearance.fill_paint();
     assert_eq!(fill(&node(&s, a)), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
@@ -123,7 +123,7 @@ fn an_item_the_document_cant_hold_is_left_out<E: Engine>() {
     let output = turn(&mut s, &mut runtime, "new Raster({ size: [0, 0] })\nproject.activeLayer.firstChild.fillColor = 'red'");
     assert_eq!(output, ["The new Raster isn't in the document: it has no pixels"]);
     assert_eq!(node(&s, a).appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)), "the rest went in");
-    let output = turn(&mut s, &mut runtime, "new Path.Circle({ center: [50, 50], radius: 5 })\nproject.activeLayer.lastChild.bringToFront()");
+    let output = turn(&mut s, &mut runtime, "Path.circle({ center: [50, 50], radius: 5 })\nproject.activeLayer.lastChild.bringToFront()");
     assert_eq!(output, Vec::<String>::new(), "no message again");
     assert_eq!(s.active().unwrap().doc.layers[0].children().unwrap().len(), 3, "the circle went in, beside the two rectangles");
 }
@@ -197,10 +197,10 @@ fn new_shapes_are_live_shapes<E: Engine>() {
     let (mut s, _, _) = document();
     run::<E>(
         &mut s,
-        "new Shape.Circle({ center: [100, 100], radius: 10, fillColor: 'red' })\n\
-         var box = new Shape.Rectangle({ point: [200, 50], size: [40, 20], radius: 4 })\n\
+        "Shape.circle({ center: [100, 100], radius: 10, fillColor: 'red' })\n\
+         var box = Shape.rectangle({ point: [200, 50], size: [40, 20], radius: 4 })\n\
          box.rotate(90)\n\
-         new Shape.Rectangle({ point: [0, 200], size: [40, 20], radius: [6, 3] })",
+         Shape.rectangle({ point: [0, 200], size: [40, 20], radius: [6, 3] })",
     );
     let children = s.active().unwrap().doc.layers[0].children().unwrap().clone();
     let [circle, rectangle, elliptical] = [&children[2], &children[3], &children[4]];
@@ -224,7 +224,7 @@ fn shapes_change_as_scripts_change_them<E: Engine>() {
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     for script in [
-        "globalThis.circle = new Shape.Circle({ center: [100, 100], radius: 10 })",
+        "globalThis.circle = Shape.circle({ center: [100, 100], radius: 10 })",
         "circle.position += [50, 0]\ncircle.radius = 20\ncircle.fillColor = 'blue'",
     ] {
         let st = s.active().unwrap();
@@ -259,7 +259,7 @@ fn compound_paths_change_as_their_paths_do<E: Engine>() {
     assert_eq!(children.iter().map(|c| c.id).collect::<Vec<_>>(), before.iter().map(|c| c.id).collect::<Vec<_>>(), "with its paths");
     assert_eq!(anchors(&children[0]), anchors(&before[0]), "the one not moved as it was");
     assert_eq!(children[1].geometric_bounds().unwrap().y0, before[1].geometric_bounds().unwrap().y0 + 100.0, "the moved one moved");
-    run::<E>(&mut s, "project.activeLayer.firstChild.addChild(new Path.Rectangle([300, 200], [10, 10]))");
+    run::<E>(&mut s, "project.activeLayer.firstChild.addChild(Path.rectangle([300, 200], [10, 10]))");
     assert_eq!(layer(&s).len(), 1);
     assert_eq!(layer(&s)[0].geometric_bounds().unwrap().x1, 310.0, "the added path is part of it");
 }
@@ -270,7 +270,7 @@ fn paint_order_is_the_order_of_fill_and_stroke<E: Engine>() {
     run::<E>(
         &mut s,
         "project.activeLayer.firstChild.paintOrder = 'stroke'\n\
-         new Path.Circle({ center: [200, 150], radius: 10, fillColor: 'red', strokeColor: 'black', paintOrder: 'stroke' })",
+         Path.circle({ center: [200, 150], radius: 10, fillColor: 'red', strokeColor: 'black', paintOrder: 'stroke' })",
     );
     let circle = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
     assert!(node(&s, a).appearance.is_stroke_first() && circle.appearance.is_stroke_first());
@@ -460,7 +460,7 @@ fn tool_scripts_get_pointer_events<E: Engine>() {
             &scope,
             "tool.minDistance = 10\n\
              function onMouseDown(event) { console.log('down', event.point.x, event.modifiers.shift) }\n\
-             function onMouseDrag(event) { console.log('drag', Math.round(event.velocity.x)); new Path.Circle({ center: event.point, radius: 2 }) }\n\
+             function onMouseDrag(event) { console.log('drag', Math.round(event.velocity.x)); Path.circle({ center: event.point, radius: 2 }) }\n\
              function onMouseUp(event) { console.log('up', event.point.x, event.time, Math.round(event.elapsed * 1000)) }",
         )
         .unwrap();
@@ -542,7 +542,7 @@ fn edits_to_objects_a_script_made_reach_it<E: Engine>() {
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
-        .execute(&scope, "var circle = new Path.Circle({ center: [200, 150], radius: 10 })\nfunction onFrame() { circle.position += [1, 0]; console.log(circle.bounds.width) }")
+        .execute(&scope, "var circle = Path.circle({ center: [200, 150], radius: 10 })\nfunction onFrame() { circle.position += [1, 0]; console.log(circle.bounds.width) }")
         .unwrap();
     // The circle goes to the document and gets its id.
     let patch = runtime.take_patches().unwrap().remove(0);
@@ -570,7 +570,7 @@ fn items_moved_into_a_new_group<E: Engine>() {
         let st = s.active().unwrap();
         runtime.apply_ids(patch, &result, st.doc.clone(), st.selection.clone(), false).unwrap();
     };
-    runtime.execute(&scope, "new Path.Circle({ center: [200, 150], radius: 10 })").unwrap();
+    runtime.execute(&scope, "Path.circle({ center: [200, 150], radius: 10 })").unwrap();
     write_back(&mut s, &mut runtime);
     runtime.execute(&scope, "var circle = project.activeLayer.lastChild\nvar group = new Group([circle])\ngroup.addChild(circle.clone())").unwrap();
     write_back(&mut s, &mut runtime);
@@ -698,8 +698,8 @@ fn writes_patterns<E: Engine>() {
         &mut s,
         "var layer = project.activeLayer, a = layer.firstChild, b = layer.lastChild\n\
          a.position += [100, 0]\n\
-         new Path.Circle({ center: [200, 150], radius: 10, fillColor: { pattern: a.fillColor.pattern } })\n\
-         b.fillColor = { pattern: new PatternDefinition(new Path.Rectangle({ point: [0, 0], size: [5, 5], insert: false })) }",
+         Path.circle({ center: [200, 150], radius: 10, fillColor: { pattern: a.fillColor.pattern } })\n\
+         b.fillColor = { pattern: new PatternDefinition(Path.rectangle({ point: [0, 0], size: [5, 5], insert: false })) }",
     );
     let pattern = |xf: Affine| Paint::Pattern { pattern: "Tiles".into(), xf };
     assert_eq!(node(&s, a).appearance.fill_paint(), pattern(Affine::translate((100.0, 0.0))));
@@ -931,10 +931,10 @@ fn writes_new_symbols<E: Engine>() {
     symbols(&mut s, a);
     run::<E>(
         &mut s,
-        "var brick = new SymbolDefinition(new Path.Rectangle({ point: [10, 10], size: [20, 10], fillColor: 'red' }))\n\
+        "var brick = new SymbolDefinition(Path.rectangle({ point: [10, 10], size: [20, 10], fillColor: 'red' }))\n\
          brick.name = 'Box'\n\
          new SymbolItem(brick, [200, 50])\n\
-         new SymbolItem(new SymbolDefinition(new Path.Circle([0, 0], 5)), [50, 50])",
+         new SymbolItem(new SymbolDefinition(Path.circle([0, 0], 5)), [50, 50])",
     );
     let doc = &s.active().unwrap().doc;
     let names: Vec<&str> = doc.symbols.iter().map(|s| s.name.as_str()).collect();
@@ -958,7 +958,7 @@ fn lists_definitions<E: Engine>() {
     symbols(&mut s, b);
     let output = run::<E>(
         &mut s,
-        "new SymbolItem(new SymbolDefinition(new Path.Circle([0, 0], 5)), [50, 50])\n\
+        "new SymbolItem(new SymbolDefinition(Path.circle([0, 0], 5)), [50, 50])\n\
          console.log(project.symbolDefinitions.map(d => d.key + ' ' + d.name).join(), project.patternDefinitions.map(d => d.name).join())",
     );
     assert_eq!(output, ["symbol/Box Box,null null Tiles"]);
@@ -972,9 +972,7 @@ fn failed_new_definitions_reload<E: Engine>() {
     let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
-    runtime
-        .execute(&scope, "globalThis.definition = new SymbolDefinition(new Path.Circle([0, 0], 5))\nnew SymbolItem(definition, [50, 50])")
-        .unwrap();
+    runtime.execute(&scope, "globalThis.definition = new SymbolDefinition(Path.circle([0, 0], 5))\nnew SymbolItem(definition, [50, 50])").unwrap();
     let patch = runtime.take_patches().unwrap().remove(0);
     runtime.apply_ids(patch, &json!({}), st.doc.clone(), st.selection.clone(), true).unwrap();
     runtime.execute(&scope, "console.log(definition.key, definition.item.isEmpty())").unwrap();
@@ -1172,7 +1170,7 @@ fn new_items_have_effects<E: Engine>() {
     let (mut s, ..) = document();
     run::<E>(
         &mut s,
-        "new Path.Rectangle({ point: [0, 0], size: [10, 10], fillColor: 'red', effects: [{ type: 'offset', parameters: { distance: 2 } }] })",
+        "Path.rectangle({ point: [0, 0], size: [10, 10], fillColor: 'red', effects: [{ type: 'offset', parameters: { distance: 2 } }] })",
     );
     let doc = &s.active().unwrap().doc;
     let added = doc.layers[0].children().unwrap().last().unwrap();

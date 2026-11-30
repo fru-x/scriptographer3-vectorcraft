@@ -12,7 +12,7 @@ fn runs_paperscript_with_console_and_paper_globals<E: Engine>() {
         .execute(
             &scope,
             "console.log('Hello World')\n\
-             new Path.Circle({ center: view.bounds.center, radius: 100, fillColor: 'red' })",
+             Path.circle({ center: view.bounds.center, radius: 100, fillColor: 'red' })",
         )
         .unwrap();
     assert_eq!(runtime.take_output(), ["Hello World"]);
@@ -1539,7 +1539,7 @@ fn canvases_draw<E: Engine>() {
              ctx.font = '30px \"Source Sans 3\"'; ctx.fillStyle = 'black'; ctx.fillText('H', 5, 35)\n\
              const ink = ctx.getImageData(0, 0, 40, 40).data.filter((v, i) => i % 4 === 3 && v > 128).length\n\
              console.log(ink > 50)\n\
-             const raster = new Path.Circle({ center: [10, 10], radius: 10, fillColor: 'red', insert: false }).rasterize({ resolution: 72, insert: false })\n\
+             const raster = Path.circle({ center: [10, 10], radius: 10, fillColor: 'red', insert: false }).rasterize({ resolution: 72, insert: false })\n\
              console.log(raster.width, raster.getPixel(10, 10).toCSS(true), raster.getPixel(0, 0).alpha)",
         )
         .unwrap();
@@ -2916,7 +2916,7 @@ fn runtimes_share_nothing<E: Engine>() {
     // did to its own.
     let mut first = Runtime::<E>::new().unwrap();
     let first_scope = first.create_scope(100.0, 100.0).unwrap();
-    first.execute(&first_scope, "globalThis.left = 1; Point.prototype.left = 1; new Path.Circle([50, 50], 10)").unwrap();
+    first.execute(&first_scope, "globalThis.left = 1; Point.prototype.left = 1; Path.circle([50, 50], 10)").unwrap();
     let mut second = Runtime::<E>::new().unwrap();
     let second_scope = second.create_scope(100.0, 100.0).unwrap();
     second.execute(&second_scope, "console.log(typeof left, new Point().left, project.activeLayer.children.length)").unwrap();
