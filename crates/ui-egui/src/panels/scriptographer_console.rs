@@ -17,6 +17,11 @@ pub(crate) const INPUT: &str = "scriptographer-console-input";
 /// The field's height in lines, which the divider under it sets.
 const INPUT_LINES: &str = "scriptographer-console-input-lines";
 
+/// The log's lines, which the field never takes: the log stays readable under the divider.
+const LOG_LINES: f32 = 4.0;
+/// The divider's thickness, which [`resize_handle`] gives it.
+const DIVIDER: f32 = 13.0;
+
 pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // A multi-line field, as Scriptographer's: Return goes to a new line as usual, and runs the line
@@ -50,8 +55,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         }
     }
     set_pstate(ui.ctx(), INPUT, input);
-    // The log keeps at least a few lines:
-    let most = ((ui.available_height() - 4.0 * line_height) / line_height).max(1.0) as usize;
+    let most = most_lines(ui.available_height(), line_height);
     resize_handle(ui, &mut lines, line_height, most);
     set_pstate(ui.ctx(), INPUT_LINES, Some(lines));
     // Laid out from the bottom: the bar stays at the bottom, the log takes the height above it.
@@ -95,11 +99,19 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     });
 }
 
+/// The most lines the field may take: the room left of the panel, once the log keeps its own
+/// lines above the bar and the divider and the bar take theirs. Never fewer than one, so the field
+/// is still there in a panel too short for the log.
+fn most_lines(available: f32, line_height: f32) -> usize {
+    let least = LOG_LINES * line_height + DIVIDER + super::scriptographer::BAR;
+    ((available - least) / line_height).max(1.0) as usize
+}
+
 /// The divider under the field, which sets its height in `lines`, from one to `most`: dragged, or
 /// a line at a time with ↑ and ↓ once Tab gave it the keyboard focus, which draws it thicker.
 fn resize_handle(ui: &mut Ui, lines: &mut usize, line_height: f32, most: usize) {
     let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), DIVIDER), Sense::click_and_drag());
     let response = response.on_hover_cursor(CursorIcon::ResizeVertical);
     // The lines the field had as the drag started, and as many more as the pointer moved down:
     if response.drag_started()
@@ -179,4 +191,16 @@ fn the_divider_sets_the_fields_height() {
     assert_eq!(lines, 4, "a line lower with ↑");
     frame(vec![], &mut lines, 3);
     assert_eq!(lines, 3, "no higher than the log leaves");
+}
+
+/// The field stops before the log's lines: the panel's height, the bar's, the divider's and four
+/// lines of log always leave the log enough to show something.
+#[cfg(test)]
+#[test]
+fn the_field_leaves_the_log_its_lines() {
+    let line_height = 10.0;
+    let available = 400.0;
+    let most = most_lines(available, line_height);
+    let log = available - most as f32 * line_height - DIVIDER - super::scriptographer::BAR;
+    assert!(log >= LOG_LINES * line_height, "the log keeps its lines: {log}");
 }
