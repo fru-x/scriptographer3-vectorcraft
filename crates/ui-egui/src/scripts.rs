@@ -414,10 +414,23 @@ fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> 
     found
 }
 
-/// Whether a script is a tool: it defines mouse or key handlers, or uses `tool`, the test
-/// PaperScript makes before giving a script its tool.
+/// Whether a script is a tool: it defines one of the handlers PaperScript gives a `Tool` (mouse,
+/// keyboard, activation and options), or uses `tool`, the test PaperScript makes before giving a
+/// script its tool.
 pub fn is_tool(source: &str) -> bool {
-    const HANDLERS: [&str; 6] = ["onMouseDown", "onMouseUp", "onMouseDrag", "onMouseMove", "onKeyDown", "onKeyUp"];
+    const HANDLERS: [&str; 11] = [
+        "onMouseDown",
+        "onMouseUp",
+        "onMouseDrag",
+        "onMouseMove",
+        "onMouseEnter",
+        "onMouseLeave",
+        "onActivate",
+        "onDeactivate",
+        "onEditOptions",
+        "onKeyDown",
+        "onKeyUp",
+    ];
     let code = without_comments_and_strings(source);
     code.contains("tool.") || HANDLERS.iter().any(|h| defines(&code, h))
 }
@@ -494,7 +507,7 @@ fn defines(code: &str, name: &str) -> bool {
     code.match_indices(name).any(|(i, _)| {
         let before = code[..i].chars().next_back();
         let after = code[i + name.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
             && (after.starts_with('=') || after.starts_with('(') || after.starts_with(':'))
     })
 }
