@@ -518,18 +518,18 @@ impl<E: Engine> Runtime<E> {
         })
     }
 
-    /// The outlines of the paths in `items`, Paper.js JSON, also those in compound paths and groups,
+    /// The paths in `items`, Paper.js JSON, also those in compound paths and groups,
     /// in the items' coordinates; the items go into no project.
-    pub fn outlines(&mut self, scope: &Scope<E::Handle>, items: &[serde_json::Value]) -> Result<Vec<overlay::BezPath>, Error> {
+    pub fn paths(&mut self, scope: &Scope<E::Handle>, items: &[serde_json::Value]) -> Result<Vec<overlay::BezPath>, Error> {
         let json = self.engine.with_call(|call| {
             let items = Value::String(serde_json::Value::from(items).to_string());
-            match call_bundle(call, "getOutlines", &[Value::Js(scope.0.clone()), items])? {
+            match call_bundle(call, "getPaths", &[Value::Js(scope.0.clone()), items])? {
                 Value::String(json) => Ok(json),
-                _ => Err(Error::Script("`getOutlines()` didn't return a string".into())),
+                _ => Err(Error::Script("`getPaths()` didn't return a string".into())),
             }
         })?;
-        let outlines: Vec<(bool, Vec<f64>)> = serde_json::from_str(&json).map_err(|e| Error::Script(format!("the outlines: {e}")))?;
-        Ok(outlines.into_iter().map(|(closed, coordinates)| outline(closed, &coordinates)).collect())
+        let paths: Vec<(bool, Vec<f64>)> = serde_json::from_str(&json).map_err(|e| Error::Script(format!("the paths: {e}")))?;
+        Ok(paths.into_iter().map(|(closed, coordinates)| path(closed, &coordinates)).collect())
     }
 
     /// Sets the time, in milliseconds since the runtime was created, that the timers set from now on
@@ -977,7 +977,7 @@ fn print<H>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Resu
 
 /// The path of a Paper.js path's segments, `[x, y, inX, inY, outX, outY]` each, absolute: a curve
 /// between two, or a line where both handles are at the points.
-fn outline(closed: bool, coordinates: &[f64]) -> overlay::BezPath {
+fn path(closed: bool, coordinates: &[f64]) -> overlay::BezPath {
     let mut path = overlay::BezPath::new();
     let segments: Vec<[overlay::Point; 3]> = coordinates
         .as_chunks()

@@ -9856,7 +9856,7 @@ ${value}\r
   setupKeys();
   Object.assign(natives, { dispatchKey, hasKeyListeners });
   Object.assign(natives, { getSelectedKeys, getSelectedSegments });
-  Object.assign(natives, { getOutlines });
+  Object.assign(natives, { getPaths });
   Object.assign(natives, {
     executeScript,
     callHandler,
@@ -9888,12 +9888,12 @@ ${value}\r
     return JSON.stringify([...selected]);
   }
   __name(getSelectedSegments, "getSelectedSegments");
-  function getOutlines(scope, json) {
+  function getPaths(scope, json) {
     const { Base, Path } = scope;
-    const outlines = [];
+    const paths = [];
     for (const item of JSON.parse(json).map((data) => Base.importJSON(data))) {
-      const paths = item instanceof Path ? [item] : item.getItems({ class: Path });
-      for (const path of paths) {
+      const found = item instanceof Path ? [item] : item.getItems({ class: Path });
+      for (const path of found) {
         const matrix = path.globalMatrix;
         const coordinates = path.segments.flatMap(
           ({ point, handleIn, handleOut }) => [point, point.add(handleIn), point.add(handleOut)].flatMap((point2) => {
@@ -9901,10 +9901,10 @@ ${value}\r
             return [x3, y2];
           })
         );
-        outlines.push([path.closed, coordinates]);
+        paths.push([path.closed, coordinates]);
       }
     }
-    return JSON.stringify(outlines);
+    return JSON.stringify(paths);
   }
-  __name(getOutlines, "getOutlines");
+  __name(getPaths, "getPaths");
 })();
