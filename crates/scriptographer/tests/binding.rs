@@ -1579,14 +1579,13 @@ fn draw_overlay<E: Engine>(runtime: &mut Runtime<E>, view: View) -> Option<Overl
 }
 
 /// The red in an overlay at the device pixel (x, y).
-fn red(overlay: &Overlay, x: usize, y: usize) -> u8 {
-    let i = (y * usize::from(overlay.width()) + x) * 4;
-    overlay.rgba()[i]
+fn red(overlay: &Overlay, x: u16, y: u16) -> u8 {
+    overlay.pixel(x, y)[0]
 }
 
 /// The items' draw handlers draw over the document where the view shows it, in the items'
-/// coordinates: an item's own, and its class's for each item of it. Without handlers, nothing
-/// draws.
+/// coordinates: an item's own, and its class's for each item of it, in an overlay of only the
+/// area they drew. Without handlers, or when they draw nothing, there's none.
 fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
@@ -1599,12 +1598,14 @@ fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
     let mark = "event => { event.context.fillStyle = 'red'; const { x, y } = event.item.bounds; event.context.fillRect(x, y, 4, 4) }";
     runtime.execute(&scope, &format!("project.activeLayer.firstChild.onDraw = {mark}")).unwrap();
     let overlay = draw_overlay(&mut runtime, view).unwrap();
-    assert_eq!((overlay.width(), overlay.height()), (400, 200));
+    assert!(overlay.width() < 100 && overlay.height() < 100, "the area drawn, not the view");
     // a, at (10, 10), is at (40, 40) in device pixels; b, at (50, 10), has no handler:
     assert_eq!((red(&overlay, 44, 44), red(&overlay, 36, 44), red(&overlay, 204, 44)), (255, 0, 0));
     runtime.execute(&scope, &format!("project.activeLayer.firstChild.onDraw = null; Path.prototype.onDraw = {mark}")).unwrap();
     let overlay = draw_overlay(&mut runtime, view).unwrap();
     assert_eq!((red(&overlay, 44, 44), red(&overlay, 204, 44)), (255, 255));
+    runtime.execute(&scope, "Path.prototype.onDraw = () => {}").unwrap();
+    assert!(draw_overlay(&mut runtime, view).is_none(), "nothing drawn");
     runtime.execute(&scope, "Path.prototype.onDraw = null").unwrap();
     assert!(draw_overlay(&mut runtime, view).is_none());
 }
