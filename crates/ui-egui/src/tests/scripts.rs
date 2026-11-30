@@ -933,6 +933,26 @@ fn init_scripts_run_by_themselves() {
     assert_eq!(names, ["Tools", "a.js"], "and the Tools folder shows no __init__");
 }
 
+/// Renaming a scripts folder in Script Folders is no reason to run its `__init__` scripts again;
+/// a folder added is.
+#[test]
+fn renaming_a_script_folder_runs_no_init_script_again() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-rename");
+    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    assert_eq!(app.scripts.log().iter().filter(|l| l.text == "ready").count(), 1);
+    app.ui.scriptographer_folders[0].name = "Renamed".into();
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.1);
+    assert_eq!(app.scripts.log().iter().filter(|l| l.text == "ready").count(), 1, "renaming is no change");
+    let other = TempFolder::new("init-rename-other");
+    std::fs::write(other.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('other')").unwrap();
+    app.ui.scriptographer_folders.push(other.script_folder("Other"));
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.2);
+    assert!(app.scripts.log().iter().any(|l| l.text == "other"), "a folder added is a change");
+}
+
 /// The `__init__` scripts are found among as many entries as the panel lists, so a scripts folder
 /// that holds a large tree doesn't hold up the app.
 #[test]
