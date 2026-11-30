@@ -714,6 +714,48 @@ macro_rules! engine_tests {
     };
 }
 
+/// Canvas text in no family the canvases find is in the app's default family, as the document's
+/// text is.
+#[cfg(all(feature = "v8", not(target_arch = "wasm32")))]
+#[test]
+fn canvas_text_falls_back_to_the_default_family() {
+    let (mut s, ..) = document();
+    let family = vectorcraft_doc::CharStyle::default().font_family;
+    let output = run::<vectorcraft_scriptographer::V8>(
+        &mut s,
+        &format!(
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             const width = font => {{ ctx.font = font; return ctx.measureText('Hello World').width }}\n\
+             console.log(width('20px \"No Such Font\"') === width('20px {family:?}'))"
+        ),
+    );
+    assert_eq!(output, ["true"]);
+}
+
+/// A font a script adds is one the text it lays out in the same turn may be in: the app's font
+/// database has it by then.
+#[cfg(all(feature = "v8", not(target_arch = "wasm32")))]
+#[test]
+fn text_is_laid_out_in_the_fonts_scripts_add() {
+    use vectorcraft_text::test_fonts::{VERTICAL_FAMILY, vertical_font};
+    let file = std::env::temp_dir().join(format!("scriptographer-text-font-{}.ttf", std::process::id()));
+    std::fs::write(&file, vertical_font(false).unwrap()).unwrap();
+    let known = || vectorcraft_text::FontDb::global().families().iter().any(|family| family == VERTICAL_FAMILY);
+    assert!(!known(), "not before");
+    let (mut s, ..) = document();
+    let output = run::<vectorcraft_scriptographer::V8>(
+        &mut s,
+        &format!(
+            "fonts.add(await new FontFace('Mine', await new LocalFile({:?}).arrayBuffer()).load())\n\
+             console.log(new PointText({{ point: [0, 0], content: 'Hi', fontFamily: {VERTICAL_FAMILY:?} }}).bounds.width > 0)",
+            file.to_string_lossy()
+        ),
+    );
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(output, ["true"]);
+    assert!(known(), "the layout had it");
+}
+
 #[cfg(feature = "boa")]
 engine_tests!(boa, vectorcraft_scriptographer::Boa);
 #[cfg(all(feature = "v8", not(target_arch = "wasm32")))]

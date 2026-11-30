@@ -58,6 +58,7 @@ mod websocket;
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use dialog::Ask;
 #[cfg(not(target_arch = "wasm32"))]
@@ -256,6 +257,12 @@ impl<H> Host<H> {
 
     pub fn bridge_mut<T: Any>(&mut self) -> Option<&mut T> {
         self.bridge.as_deref_mut().and_then(|state| state.downcast_mut())
+    }
+
+    /// Takes the font files the script added (`FontFace`) since the last call, which its canvases
+    /// set text in, for the host to have them too ([`Runtime::take_added_fonts`]).
+    pub fn take_added_fonts(&mut self) -> Vec<Vec<u8>> {
+        self.canvases.as_mut().map(|canvases| std::mem::take(&mut canvases.fonts.added)).unwrap_or_default()
     }
 }
 
@@ -698,6 +705,28 @@ impl<E: Engine> Runtime<E> {
     /// Returns the lines printed with `console.log` since the last call.
     pub fn take_output(&mut self) -> Vec<String> {
         self.host.borrow_mut().output.drain(..).collect()
+    }
+
+    /// Takes the font files the script added (`FontFace`) since the last call, which its canvases
+    /// set text in, for the host to have them too, as it takes the output.
+    pub fn take_added_fonts(&mut self) -> Vec<Vec<u8>> {
+        self.host.borrow_mut().take_added_fonts()
+    }
+
+    /// Adds the host's font file or collection `data` to the fonts the runtime's canvases, and its
+    /// workers', set text in, as VectorCraft adds the fonts it has that aren't installed; `false`
+    /// when it isn't one.
+    pub fn add_font(&mut self, data: Arc<dyn AsRef<[u8]> + Send + Sync>) -> bool {
+        let mut host = self.host.borrow_mut();
+        host.canvases.as_mut().is_some_and(|canvases| canvases.fonts.add_host(parley::fontique::Blob::new(data)))
+    }
+
+    /// Sets the family the runtime's canvases set text in when none of its font's families is
+    /// found, before `sans-serif`, as VectorCraft's text falls back to its default family.
+    pub fn set_fallback_family(&mut self, family: &str) {
+        if let Some(canvases) = self.host.borrow_mut().canvases.as_mut() {
+            canvases.fonts.host.fallback = Some(family.to_owned());
+        }
     }
 
     /// Adds the host's own natives `group` to what the bundle reads them from (`__scriptographer`),
