@@ -1469,7 +1469,7 @@ fn text_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>
         return Ok(None);
     };
     let style = crate::canvas::text_style(call, this)?;
-    let (outline, measured) = crate::canvas::outline(&text, &style);
+    let (outline, measured) = crate::canvas::outline(call, &text, &style)?;
     let (dx, dy) = measured.anchor(&style);
     // `maxWidth` squeezes the text to fit, as in browsers; one that isn't more than 0 draws none.
     let squeeze = match args.get(3) {
