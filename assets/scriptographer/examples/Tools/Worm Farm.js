@@ -59,7 +59,7 @@ function onMouseDrag(event) {
 	worm.insert(0, bottom);
 	
 	// make a new line path from top to bottom
-	var line = new Path.Line(top, bottom);
+	var line = Path.line(top, bottom);
 	line.strokeColor = '#000000';
 	
 	// smooth the segments of the path

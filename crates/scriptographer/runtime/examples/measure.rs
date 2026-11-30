@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use scriptographer_runtime::{Engine, Error, Runtime};
 
-const CIRCLE: &str = "new Path.Circle({ center: view.bounds.center, radius: 100, fillColor: 'red' })";
+const CIRCLE: &str = "Path.circle({ center: view.bounds.center, radius: 100, fillColor: 'red' })";
 
 /// A heavy script: a path that grows by 100 points, smoothed after each, with offsets computed by
 /// PaperScript operators.
