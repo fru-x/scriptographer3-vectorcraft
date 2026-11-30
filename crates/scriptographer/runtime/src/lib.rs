@@ -864,8 +864,17 @@ impl<E: Engine> Runtime<E> {
 
     /// Sends a key going down (or up) to the view of `scope` (`view.dispatchKeyEvent()`): the
     /// tool's `onKeyDown` and `onKeyUp` run. `key` is the key's name as Paper.js has it (`a`,
-    /// `enter`, `left`, `page-up`…), `character` what it types, if anything.
-    pub fn key_event(&mut self, scope: &Scope<E::Handle>, down: bool, key: &str, character: Option<&str>, modifiers: Modifiers) -> Result<(), Error> {
+    /// `enter`, `left`, `page-up`…), `character` what it types, if anything. Whether a handler
+    /// prevented the key's default (returned `false` or called `event.preventDefault()`): the host
+    /// then leaves it, and gives the others to its own shortcuts.
+    pub fn key_event(
+        &mut self,
+        scope: &Scope<E::Handle>,
+        down: bool,
+        key: &str,
+        character: Option<&str>,
+        modifiers: Modifiers,
+    ) -> Result<bool, Error> {
         self.engine.with_call(|call| {
             let options = event_options(call, modifiers)?;
             if let Some(character) = character {
@@ -873,8 +882,8 @@ impl<E: Engine> Runtime<E> {
             }
             let view = object(call, &scope.0, "view")?;
             let kind = if down { "keydown" } else { "keyup" };
-            method(call, &view, "dispatchKeyEvent", &[Value::String(kind.into()), Value::String(key.into()), Value::Js(options)])?;
-            Ok(())
+            let prevented = method(call, &view, "dispatchKeyEvent", &[Value::String(kind.into()), Value::String(key.into()), Value::Js(options)])?;
+            Ok(matches!(prevented, Value::Bool(true)))
         })
     }
 

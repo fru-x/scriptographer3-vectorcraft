@@ -511,15 +511,15 @@ fn tool_scripts_get_key_events<E: Engine>() {
     runtime
         .execute(
             &scope,
-            "function onKeyDown(event) { console.log('down', event.key, event.character, event.modifiers.shift) }\n\
+            "function onKeyDown(event) { console.log('down', event.key, event.character, event.modifiers.shift); return event.key != 'left' }\n\
              function onKeyUp(event) { console.log('up', event.key) }",
         )
         .unwrap();
     assert!(runtime.has_key_handlers(&scope).unwrap());
     let shift = Modifiers { shift: true, ..Default::default() };
-    runtime.key_event(&scope, true, "a", Some("A"), shift).unwrap();
-    runtime.key_event(&scope, false, "a", None, shift).unwrap();
-    runtime.key_event(&scope, true, "left", None, Modifiers::default()).unwrap();
+    assert!(!runtime.key_event(&scope, true, "a", Some("A"), shift).unwrap(), "a handler that returns true leaves the key");
+    assert!(!runtime.key_event(&scope, false, "a", None, shift).unwrap(), "one that returns nothing too");
+    assert!(runtime.key_event(&scope, true, "left", None, Modifiers::default()).unwrap(), "one that returns false prevents it");
     assert_eq!(runtime.take_output(), ["down a A true", "up a", "down left  false"]);
 }
 
