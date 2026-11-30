@@ -273,6 +273,12 @@ pub(crate) fn take_drawn<H>(call: &mut dyn Call<H>, image: &Value<H>) -> Result<
     with_surface(call, image, Surface::take_drawn)
 }
 
+/// What's drawn on the canvas `image`, as commands in its pixels through `scale`, the canvas left
+/// cleared; none when nothing is.
+pub(crate) fn take_recording<H>(call: &mut dyn Call<H>, image: &Value<H>, scale: f64) -> Result<Option<Vec<crate::overlay::Command>>, Error> {
+    with_surface(call, image, |surface| surface.take_recording(scale))
+}
+
 /// Setting `canvas.width` or `height`: the canvas is cleared to that size and its state reset, as
 /// in browsers.
 fn resize<H>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {

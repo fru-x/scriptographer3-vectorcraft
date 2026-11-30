@@ -19,10 +19,11 @@
 use std::sync::Arc;
 
 use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
-use vello_cpu::kurbo::{Affine, Arc as ArcSegment, BezPath, Cap, Join, ParamCurveNearest, PathEl, Point, Rect, Shape, Stroke, Vec2};
+use vello_cpu::kurbo::{Affine, Arc as ArcSegment, BezPath, Cap, Join, ParamCurveNearest, PathEl, Point, Rect, Shape as _, Stroke, StrokeOpts, Vec2};
 use vello_cpu::peniko::{self, BlendMode, Color, ColorStop, Compose, Extend, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
+use crate::overlay::{Command, Image};
 use crate::{Call, Error, Value};
 
 /// A context property: its name, its value on a new canvas, and the values it takes; others are
@@ -379,6 +380,29 @@ impl<H> Surface<H> {
         Some(Drawn { pixels: pixmap, origin: (area.x0 as u16, area.y0 as u16) })
     }
 
+    /// What's drawn, as commands for a host that draws vectors, in pixels through `scale` (to the
+    /// view's points); the canvas is cleared. None when nothing is drawn. Drawings that composite
+    /// other than over what's there, and pixels the canvas already has, need what's under them,
+    /// which only pixels have: all of it is then one image.
+    pub(crate) fn take_recording(&mut self, scale: f64) -> Option<Vec<Command>> {
+        let canvas = self.canvas();
+        let to_points = Affine::scale(scale);
+        let commands = if self.blank && self.drawings.iter().all(|d| d.blend == BlendMode::default()) {
+            let mut commands = Vec::new();
+            for drawing in std::mem::take(&mut self.drawings) {
+                drawing.record(&mut commands, to_points, canvas);
+            }
+            commands
+        } else {
+            let drawn = self.take_drawn()?;
+            let (x, y) = (f64::from(drawn.origin.0), f64::from(drawn.origin.1));
+            let area = Rect::new(x, y, x + f64::from(drawn.pixels.width()), y + f64::from(drawn.pixels.height()));
+            vec![Command::Image { rect: to_points.transform_rect_bbox(area), image: Image::new(Arc::new(drawn.pixels)) }]
+        };
+        self.clear();
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// The pixels, for what's drawn to start from, the canvas left with blank ones; none when
     /// they're blank.
     fn take_backdrop(&mut self) -> Option<Arc<Pixmap>> {
@@ -421,14 +445,17 @@ impl<H> Surface<H> {
         }
     }
 
-    /// Draws with `draw` inside the clips, as `compositing` has it, where it changes no pixels
-    /// outside `bounds` (in pixels) but for its shadow and filters. `draw` draws with its
-    /// transforms after the one it's given. Kept until the pixels are read.
-    fn draw(&mut self, compositing: &Compositing, bounds: Rect, draw: impl Fn(&mut RenderContext, Affine) + 'static) {
+    /// Draws `shape` with `style`, through the transform, inside the clips, as `compositing` has
+    /// it. Kept until the pixels are read.
+    fn draw(&mut self, compositing: &Compositing, shape: Shape, style: Style, smooth: bool) {
         let (width, height) = (f64::from(self.pixmap.width()), f64::from(self.pixmap.height()));
         if width == 0.0 || height == 0.0 {
             return;
         }
+        let bounds = match &shape {
+            Shape::Fill { path, .. } => path.bounding_box(),
+            Shape::Stroke { path, stroke } => stroke_bounds(path, stroke, self.transform),
+        };
         let shadow = compositing.shadow.filter(Shadow::shows);
         // How far filters, the shadow and antialiasing reach, as standard deviations reach 3 times
         // theirs; and no farther than the clips.
@@ -445,7 +472,10 @@ impl<H> Surface<H> {
         }
         let bounds = self.clips.iter().fold(bounds.inflate(1.0, 1.0), |bounds, (clip, _)| bounds.intersect(clip.bounding_box()));
         self.drawings.push(Drawing {
-            draw: Box::new(draw),
+            shape,
+            style,
+            transform: self.transform,
+            smooth,
             clips: self.clips.clone(),
             alpha: compositing.alpha,
             blend: compositing.blend,
@@ -462,12 +492,21 @@ pub(crate) struct Drawn {
     pub origin: (u16, u16),
 }
 
-/// What a drawing draws with, from the transform it's given on.
-type Draw = Box<dyn Fn(&mut RenderContext, Affine)>;
+/// What a drawing draws: a path filled, in pixels, or a path stroked, in user space.
+enum Shape {
+    Fill { path: BezPath, rule: Fill },
+    Stroke { path: BezPath, stroke: Stroke },
+}
 
 /// A drawing kept until the canvas's pixels are read: how [`Surface::draw`] was given it.
 struct Drawing {
-    draw: Draw,
+    shape: Shape,
+    /// Its paint, in the user space of `transform`.
+    style: Style,
+    /// From user space to pixels, as it was drawn.
+    transform: Affine,
+    /// `imageSmoothingEnabled`, for patterns and images.
+    smooth: bool,
     clips: Vec<(BezPath, Fill)>,
     alpha: f32,
     blend: BlendMode,
@@ -491,7 +530,7 @@ impl Drawing {
             for filter in self.filters.iter().rev() {
                 scene.push_filter_layer(filter.clone());
             }
-            (self.draw)(scene, offset);
+            self.render_shape(scene, offset);
             for _ in &self.filters {
                 scene.pop_layer();
             }
@@ -528,6 +567,68 @@ impl Drawing {
             scene.pop_layer();
         }
     }
+
+    /// Adds it to `commands`, through `to_points` from pixels: as vectors when it's in a colour,
+    /// without shadow or filters, else as the pixels it covers on the canvas `canvas`.
+    fn record(self, commands: &mut Vec<Command>, to_points: Affine, canvas: Rect) {
+        let color = match &self.style {
+            Style::Color(color) if self.shadow.is_none() && self.filters.is_empty() => color.multiply_alpha(self.alpha).components,
+            _ => {
+                let area = self.bounds.intersect(canvas).expand();
+                if !area.is_zero_area() {
+                    let mut pixels = Pixmap::new(area.width() as u16, area.height() as u16);
+                    render(vec![self], &mut pixels, area, canvas, None, false);
+                    commands.push(Command::Image { rect: to_points.transform_rect_bbox(area), image: Image::new(Arc::new(pixels)) });
+                }
+                return;
+            }
+        };
+        for (clip, rule) in &self.clips {
+            commands.push(Command::PushClip { path: cubics(to_points * clip.clone()), even_odd: *rule == Fill::EvenOdd });
+        }
+        commands.push(match self.shape {
+            Shape::Fill { path, rule } => Command::Fill { path: cubics(to_points * path), color, even_odd: rule == Fill::EvenOdd },
+            Shape::Stroke { path, stroke } => {
+                let transform = to_points * self.transform;
+                match uniform_scale(transform) {
+                    Some(scale) => Command::Stroke {
+                        path: cubics(transform * path),
+                        color,
+                        width: stroke.width * scale,
+                        cap: stroke.start_cap,
+                        join: stroke.join,
+                        miter_limit: stroke.miter_limit,
+                        dash: stroke.dash_pattern.iter().map(|d| d * scale).collect(),
+                        dash_offset: stroke.dash_offset * scale,
+                    },
+                    // A stroke scaled more one way than the other is its outline, filled.
+                    None => {
+                        let outline = vello_cpu::kurbo::stroke(path, &stroke, &StrokeOpts::default(), STROKE_TOLERANCE);
+                        Command::Fill { path: cubics(transform * outline), color, even_odd: false }
+                    }
+                }
+            }
+        });
+        for _ in &self.clips {
+            commands.push(Command::PopClip);
+        }
+    }
+
+    /// Renders its shape with its paint into `scene`, through `offset` from pixels.
+    fn render_shape(&self, scene: &mut RenderContext, offset: Affine) {
+        match &self.shape {
+            Shape::Fill { path, rule } => {
+                scene.set_transform(offset);
+                scene.set_fill_rule(*rule);
+                painted(scene, &self.style, self.transform, self.smooth, |scene| scene.fill_path(path));
+            }
+            Shape::Stroke { path, stroke } => {
+                scene.set_transform(offset * self.transform);
+                scene.set_stroke(stroke.clone());
+                painted(scene, &self.style, Affine::IDENTITY, self.smooth, |scene| scene.stroke_path(path));
+            }
+        }
+    }
 }
 
 /// Renders `drawings` over `backdrop`, the canvas's pixels, into `target`, which shows `area` of
@@ -554,6 +655,39 @@ fn render(drawings: Vec<Drawing>, target: &mut Pixmap, area: Rect, canvas: Rect,
     if opaque {
         make_opaque(target);
     }
+}
+
+/// How far a stroke's outline may stray from the stroke, in user space.
+const STROKE_TOLERANCE: f64 = 0.01;
+
+/// The scale of `transform` when it scales as much one way as the other, as a stroke keeps its
+/// shape through it.
+fn uniform_scale(transform: Affine) -> Option<f64> {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (x, y) = (a * a + b * b, c * c + d * d);
+    let uniform = (x - y).abs() <= 1e-9 * x.max(y) && (a * c + b * d).abs() <= 1e-9 * x.max(y);
+    uniform.then(|| x.sqrt())
+}
+
+/// `path` with its quadratic curves as cubic ones, as a recording's paths have them.
+fn cubics(path: BezPath) -> BezPath {
+    let mut last = Point::ZERO;
+    let mut start = Point::ZERO;
+    path.elements()
+        .iter()
+        .map(|el| {
+            let el = match *el {
+                PathEl::QuadTo(p1, p2) => PathEl::CurveTo(last + (p1 - last) * (2.0 / 3.0), p2 + (p1 - p2) * (2.0 / 3.0), p2),
+                el => el,
+            };
+            match el {
+                PathEl::MoveTo(p) => (last, start) = (p, p),
+                PathEl::LineTo(p) | PathEl::CurveTo(_, _, p) | PathEl::QuadTo(_, p) => last = p,
+                PathEl::ClosePath => last = start,
+            }
+            el
+        })
+        .collect()
 }
 
 /// `pixmap` composited onto black: as its pixels are premultiplied, at full alpha.
@@ -1366,14 +1500,7 @@ fn fill_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, key: &str, path:
     };
     let compositing = compositing(call, this)?;
     let smooth = !matches!(property_value(call, this, "imageSmoothingEnabled")?, Value::Bool(false));
-    surface(call, this, |s| {
-        let transform = s.transform;
-        s.draw(&compositing, path.bounding_box(), move |scene, offset| {
-            scene.set_transform(offset);
-            scene.set_fill_rule(rule);
-            painted(scene, &style, transform, smooth, |scene| scene.fill_path(&path));
-        });
-    })
+    surface(call, this, |s| s.draw(&compositing, Shape::Fill { path, rule }, style, smooth))
 }
 
 /// The stroke the context's line properties describe, in user space.
@@ -1445,12 +1572,7 @@ fn stroke_path<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, path: BezPath)
         }
         let path = transform.inverse() * path;
         let stroke = dashes_within(stroke, &path);
-        let bounds = stroke_bounds(&path, &stroke, transform);
-        s.draw(&compositing, bounds, move |scene, offset| {
-            scene.set_transform(offset * transform);
-            scene.set_stroke(stroke.clone());
-            painted(scene, &style, Affine::IDENTITY, smooth, |scene| scene.stroke_path(&path));
-        });
+        s.draw(&compositing, Shape::Stroke { path, stroke }, style, smooth);
     })
 }
 
@@ -1512,7 +1634,7 @@ pub(crate) fn is_point_in_stroke<H: Clone>(call: &mut dyn Call<H>, this: &Value<
     }
     let inverse = transform.inverse();
     let path = inverse * path;
-    let outline = vello_cpu::kurbo::stroke(&path, &dashes_within(line, &path), &vello_cpu::kurbo::StrokeOpts::default(), 0.01);
+    let outline = vello_cpu::kurbo::stroke(&path, &dashes_within(line, &path), &StrokeOpts::default(), 0.01);
     Ok(Value::Bool(contains(&outline, inverse * Point::new(x, y), Fill::NonZero)))
 }
 
@@ -1584,12 +1706,7 @@ pub(crate) fn clear_rect<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args
             }
             // Removing an opaque rectangle's coverage leaves only it transparent.
             let clearing = Compositing { alpha: 1.0, blend: BlendMode::new(Mix::Normal, Compose::DestOut), effects: Vec::new(), shadow: None };
-            s.draw(&clearing, path.bounding_box(), move |scene, offset| {
-                scene.set_transform(offset);
-                scene.set_fill_rule(Fill::NonZero);
-                scene.set_paint(Color::BLACK);
-                scene.fill_path(&path);
-            });
+            s.draw(&clearing, Shape::Fill { path, rule: Fill::NonZero }, Style::Color(Color::BLACK), false);
         })?;
     }
     Ok(Value::Undefined)
@@ -1683,15 +1800,9 @@ pub(crate) fn draw_image<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args
         * Affine::scale_non_uniform(scale.x, scale.y)
         * Affine::translate((-source.x0, -source.y0));
     surface(call, this, |s| {
-        let transform = s.transform;
-        let path = transform * shown.to_path(0.1);
-        s.draw(&compositing, path.bounding_box(), move |scene, offset| {
-            scene.set_transform(offset);
-            scene.set_fill_rule(Fill::NonZero);
-            let pattern = Pattern { pixels: pixels.clone(), repeat: (false, false), transform: Affine::IDENTITY };
-            paint(scene, Style::Pattern(pattern), transform * image_to_user, smooth);
-            scene.fill_path(&path);
-        });
+        let path = s.transform * shown.to_path(0.1);
+        let pattern = Pattern { pixels, repeat: (false, false), transform: image_to_user };
+        s.draw(&compositing, Shape::Fill { path, rule: Fill::NonZero }, Style::Pattern(pattern), smooth);
     })?;
     Ok(Value::Undefined)
 }
