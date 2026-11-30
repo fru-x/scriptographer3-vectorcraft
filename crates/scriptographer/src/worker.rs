@@ -83,8 +83,8 @@ pub enum Reply {
     /// which belongs to the newest undo step, the edit that changed it
     /// ([`crate::Effects::effect_outputs`]).
     Changes { uid: u64, patch: Option<Json>, base: Arc<Document>, before: BTreeSet<NodeId>, selected: BTreeSet<NodeId>, effects: bool },
-    /// The script's answer to a [`Work::DocumentKey`], before its `Done`: whether a listener
-    /// prevented the key's default (`false` when one threw).
+    /// The script's answer to a [`Work::Key`] or [`Work::DocumentKey`], before its `Done`: whether
+    /// a handler or listener prevented the key's default (`false` when one threw).
     Key { prevented: bool },
     /// The work is done: what the script printed, its error if it threw, when it next needs a
     /// [`Work::Frame`] ([`crate::Runtime::next_turn`]), whether it defines effects, which draw in
@@ -187,7 +187,11 @@ impl<E: Engine> Script<E> {
             Work::Mouse(events) => events
                 .into_iter()
                 .try_for_each(|(event, point, modifiers, time)| self.runtime.mouse_event(&self.scope, event, point, modifiers, time)),
-            Work::Key(down, key, character, modifiers) => self.runtime.key_event(&self.scope, down, &key, character.as_deref(), modifiers),
+            Work::Key(down, key, character, modifiers) => {
+                let result = self.runtime.key_event(&self.scope, down, &key, character.as_deref(), modifiers);
+                prevented = Some(result.as_ref().is_ok_and(|prevented| *prevented));
+                result.map(|_| ())
+            }
             Work::DocumentKey(key) => {
                 let result = self.runtime.document_key(&key);
                 prevented = Some(result.as_ref().is_ok_and(|prevented| *prevented));
