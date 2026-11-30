@@ -66,6 +66,20 @@ fn old_colour_names_make_colors<E: Engine>() {
     assert_eq!(project[0][1]["children"][0][1]["fillColor"], serde_json::json!([1, 0, 0]));
 }
 
+fn no_colour_leaves_no_paint<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "var p = new Path.Circle({ center: [10, 10], radius: 5, fillColor: 'red' })\n\
+             p.fillColor = new NoColor()\n\
+             console.log(p.fillColor, p.hasFill())",
+        )
+        .unwrap();
+    assert_eq!(runtime.take_output(), ["null false"]);
+}
+
 fn script_errors_are_returned<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
@@ -2805,6 +2819,11 @@ macro_rules! engine_tests {
             #[test]
             fn old_colour_names_make_colors() {
                 super::old_colour_names_make_colors::<$engine>();
+            }
+
+            #[test]
+            fn no_colour_leaves_no_paint() {
+                super::no_colour_leaves_no_paint::<$engine>();
             }
 
             #[test]
