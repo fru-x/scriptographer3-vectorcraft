@@ -37,6 +37,8 @@ const SCROLL_TO_SELECTION: &str = "scriptographer-scroll-to-selection";
 pub(super) const BUTTON: f32 = 24.0;
 const ABOVE: f32 = 3.5;
 const BELOW: f32 = 1.0;
+/// The bottom bar's height, as [`bottom_bar`] lays it out.
+pub(super) const BAR: f32 = ABOVE + BUTTON + BELOW;
 /// The space between the bottom bar's groups of buttons.
 const GAP: f32 = 8.0;
 
@@ -153,7 +155,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
 /// than they are.
 pub(super) fn bottom_bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ui.ctx());
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), ABOVE + BUTTON + BELOW), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
     ui.painter().line_segment([bar.left_top(), bar.right_top()], egui::Stroke::new(1.0, t.divider));
     let buttons = egui::Rect::from_min_size(bar.min + vec2(0.0, ABOVE), vec2(bar.width(), BUTTON));
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::left_to_right(egui::Align::Center)));
