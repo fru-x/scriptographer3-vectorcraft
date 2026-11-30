@@ -136,10 +136,11 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         }
         super::keyboard_area(app, ui, ID, tree.response.rect, clicked);
     });
-    // A script or folder just made is selected, its folders open.
+    // A script or folder just made is selected, its folders open, and the tree scrolls to it.
     if let Some(created) = app.scripts.take_created() {
         open.extend(created.ancestors().skip(1).map(PathBuf::from));
         selected = Some(created);
+        set_pstate(ui.ctx(), SCROLL_TO_SELECTION, true);
     }
     set_pstate(ui.ctx(), SELECTED, selected);
     set_pstate(ui.ctx(), OPEN, open);
