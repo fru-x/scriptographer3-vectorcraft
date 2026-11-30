@@ -518,6 +518,20 @@ impl<E: Engine> Runtime<E> {
         })
     }
 
+    /// The outlines of the paths in `items`, Paper.js JSON, also those in compound paths and groups,
+    /// in the items' coordinates; the items go into no project.
+    pub fn outlines(&mut self, scope: &Scope<E::Handle>, items: &[serde_json::Value]) -> Result<Vec<overlay::BezPath>, Error> {
+        let json = self.engine.with_call(|call| {
+            let items = Value::String(serde_json::Value::from(items).to_string());
+            match call_bundle(call, "getOutlines", &[Value::Js(scope.0.clone()), items])? {
+                Value::String(json) => Ok(json),
+                _ => Err(Error::Script("`getOutlines()` didn't return a string".into())),
+            }
+        })?;
+        let outlines: Vec<(bool, Vec<f64>)> = serde_json::from_str(&json).map_err(|e| Error::Script(format!("the outlines: {e}")))?;
+        Ok(outlines.into_iter().map(|(closed, coordinates)| outline(closed, &coordinates)).collect())
+    }
+
     /// Sets the time, in milliseconds since the runtime was created, that the timers set from now on
     /// count from: a timer set in a click counts from the click, not from the last frame.
     pub fn set_now(&mut self, now: f64) {
@@ -959,6 +973,34 @@ fn print<H>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Resu
     let line = call.to_string(args.first().unwrap_or(&Value::Undefined))?;
     call.host()?.borrow_mut().print(line);
     Ok(Value::Undefined)
+}
+
+/// The path of a Paper.js path's segments, `[x, y, inX, inY, outX, outY]` each, absolute: a curve
+/// between two, or a line where both handles are at the points.
+fn outline(closed: bool, coordinates: &[f64]) -> overlay::BezPath {
+    let mut path = overlay::BezPath::new();
+    let segments: Vec<[overlay::Point; 3]> = coordinates
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&[x, y, in_x, in_y, out_x, out_y]| [(x, y).into(), (in_x, in_y).into(), (out_x, out_y).into()])
+        .collect();
+    let Some(&[first, ..]) = segments.first() else {
+        return path;
+    };
+    path.move_to(first);
+    let back = segments.first().filter(|_| closed);
+    for (&[from, _, out], &[to, handle_in, _]) in segments.iter().zip(segments.iter().skip(1).chain(back)) {
+        if out == from && handle_in == to {
+            path.line_to(to);
+        } else {
+            path.curve_to(out, handle_in, to);
+        }
+    }
+    if closed {
+        path.close_path();
+    }
+    path
 }
 
 /// Calls the function `name` the bundle gave the runtime (core's `src/index.js`) with `args`.
