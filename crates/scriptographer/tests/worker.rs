@@ -307,3 +307,21 @@ fn new_text_takes_the_text_style_and_new_paths_the_current_style() {
     let path = nodes.iter().rev().find(|n| matches!(n.kind, vectorcraft_doc::NodeKind::Path { .. })).unwrap();
     assert!(!path.appearance.stroke().unwrap().paint.is_none(), "the path's stroke");
 }
+
+/// A font a script adds is in the app's font database once its turn is done, for the document's
+/// text, as it is in the script's canvases.
+#[test]
+fn fonts_scripts_add_reach_the_apps_font_database() {
+    use vectorcraft_text::test_fonts::{VERTICAL_FAMILY, vertical_font};
+    let file = std::env::temp_dir().join(format!("scriptographer-added-font-{}.ttf", std::process::id()));
+    std::fs::write(&file, vertical_font(false).unwrap()).unwrap();
+    let known = || vectorcraft_text::FontDb::global().families().iter().any(|family| family == VERTICAL_FAMILY);
+    assert!(!known(), "not before");
+    let mut s = session();
+    let worker = spawn();
+    let script = format!("fonts.add(await new FontFace('Mine', await new LocalFile({:?}).arrayBuffer()).load())", file.to_string_lossy());
+    send(&s, &worker, Work::Execute(script));
+    assert_eq!(settle(&mut s, &worker), None);
+    std::fs::remove_file(&file).unwrap();
+    assert!(known(), "added");
+}

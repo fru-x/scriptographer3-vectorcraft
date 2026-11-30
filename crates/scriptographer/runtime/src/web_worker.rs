@@ -4,7 +4,8 @@
 //! Messages go both ways as structured serialization keeps them ([`crate::clone`]), with the ports
 //! they transfer ([`crate::message_port`]), on the receiver's turn ([`poll`] in the parent). An uncaught error in the worker goes to the `Worker`,
 //! and the worker goes on. The worker's console writes to its parent's, and it shares its parent's
-//! own files (`navigator.storage`). A worker ends with `close()`, `worker.terminate()`, or its
+//! own files (`navigator.storage`) and the fonts the host gave its parent's canvases; the fonts it
+//! adds go to the host through its parent. A worker ends with `close()`, `worker.terminate()`, or its
 //! parent; while it runs, its parent does.
 //!
 //! `new SharedWorker(path, name)` connects to the one worker of that script and name that all of
@@ -27,6 +28,8 @@ enum FromWorker {
     Message(Message),
     Error(String),
     Output(Vec<String>),
+    /// The font files its script added, for its parent's host ([`crate::Runtime::take_added_fonts`]).
+    Fonts(Vec<Vec<u8>>),
     Closed,
 }
 
@@ -159,6 +162,7 @@ fn start<E: Engine>(call: &mut dyn Call<E::Handle>, _this: &Value<E::Handle>, ar
         let file = host.file.as_ref().map(|f| f.to_string_lossy().into_owned());
         (file, host.directory.clone(), host.language.clone(), host.cache.clone(), host.private_directory.clone())
     };
+    let fonts = host_fonts(call)?;
     // A script that isn't there fires an error at the worker, as a page's does.
     let key = crate::modules::locate(&path, file.as_deref(), directory).map_err(|e| e.to_string());
     let (to, inbox) = channel();
@@ -167,8 +171,14 @@ fn start<E: Engine>(call: &mut dyn Call<E::Handle>, _this: &Value<E::Handle>, ar
     let outbox = Outbox::new(sent, &link);
     let interrupt = Stop::new();
     let kind = Kind::Dedicated(private_directory);
-    spawn::<E>(key, name, Setup { language, cache, ..Setup::default() }, inbox, outbox, interrupt.clone(), kind)?;
+    let setup = Setup { language, cache, ..Setup::default() };
+    spawn::<E>(Start { key, name, setup, fonts, kind }, inbox, outbox, interrupt.clone())?;
     add_child(call, Child { number: 0, receive: receive.clone(), to, from, interrupt, _link: link, shared: false })
+}
+
+/// What the host gave the runtime's canvases, which its workers' get too.
+fn host_fonts<H>(call: &mut dyn Call<H>) -> Result<crate::canvas::HostFonts, Error> {
+    Ok(call.host()?.borrow().canvases.as_ref().map(|canvases| canvases.fonts.host.clone()).unwrap_or_default())
 }
 
 /// Numbers `child` as a worker of the runtime.
@@ -182,19 +192,21 @@ fn add_child<H>(call: &mut dyn Call<H>, mut child: Child<H>) -> Result<Value<H>,
     Ok(Value::Number(f64::from(number)))
 }
 
-/// Runs the worker's script on a thread.
-fn spawn<E: Engine>(
+/// What a worker starts with: its script (or why there is none), its name, its setup, what its
+/// parent's host gave the parent's canvases, and its kind.
+struct Start {
     key: Result<String, String>,
     name: String,
     setup: Setup,
-    inbox: Receiver<ToWorker>,
-    outbox: Arc<Outbox>,
-    interrupt: Arc<Mutex<Stop>>,
+    fonts: crate::canvas::HostFonts,
     kind: Kind,
-) -> Result<(), Error> {
+}
+
+/// Runs the worker's script on a thread.
+fn spawn<E: Engine>(start: Start, inbox: Receiver<ToWorker>, outbox: Arc<Outbox>, interrupt: Arc<Mutex<Stop>>) -> Result<(), Error> {
     std::thread::Builder::new()
         .name("scriptographer worker".into())
-        .spawn(move || run::<E>(key, &name, setup, &inbox, &outbox, &interrupt, kind))
+        .spawn(move || run::<E>(start, &inbox, &outbox, &interrupt))
         .map(|_| ())
         .map_err(|e| Error::Script(format!("Worker: no thread for it: {e}")))
 }
@@ -214,6 +226,7 @@ fn connect<E: Engine>(call: &mut dyn Call<E::Handle>, _this: &Value<E::Handle>, 
         let host = host.borrow();
         (host.file.as_ref().map(|f| f.to_string_lossy().into_owned()), host.directory.clone(), host.language.clone(), host.cache.clone())
     };
+    let fonts = host_fonts(call)?;
     let key = crate::modules::locate(&path, file.as_deref(), directory).map_err(|e| e.to_string());
     let (sent, from) = channel();
     let link = Arc::new(());
@@ -248,7 +261,8 @@ fn connect<E: Engine>(call: &mut dyn Call<E::Handle>, _this: &Value<E::Handle>, 
             if let Ok(key) = &key {
                 shared.push(Shared { key: key.clone(), name: name.clone(), to: to.clone(), outbox: outbox.clone() });
             }
-            spawn::<E>(key, name, Setup { language, cache, ..Setup::default() }, inbox, outbox, interrupt.clone(), Kind::Shared)?;
+            let setup = Setup { language, cache, ..Setup::default() };
+            spawn::<E>(Start { key, name, setup, fonts, kind: Kind::Shared }, inbox, outbox, interrupt.clone())?;
             to
         }
         (None, None) => return Err(Error::Script("SharedWorker: the port went missing".into())),
@@ -257,17 +271,10 @@ fn connect<E: Engine>(call: &mut dyn Call<E::Handle>, _this: &Value<E::Handle>, 
     add_child(call, Child { number: 0, receive: receive.clone(), to, from, interrupt, _link: link, shared: true })
 }
 
-/// A worker's thread: runs the script at `key`, then the messages and timers, until it closes or
-/// its parent is gone.
-fn run<E: Engine>(
-    key: Result<String, String>,
-    name: &str,
-    setup: Setup,
-    inbox: &Receiver<ToWorker>,
-    outbox: &Arc<Outbox>,
-    interrupt: &Arc<Mutex<Stop>>,
-    kind: Kind,
-) {
+/// A worker's thread: runs its script, its canvases with the fonts of its parent's host, then the
+/// messages and timers, until it closes or its parent is gone.
+fn run<E: Engine>(start: Start, inbox: &Receiver<ToWorker>, outbox: &Arc<Outbox>, interrupt: &Arc<Mutex<Stop>>) {
+    let Start { key, name, setup, fonts, kind } = start;
     // Those it tells may be gone: then nobody listens.
     let report = |message: String| {
         outbox.tell(|| FromWorker::Error(message.clone()));
@@ -276,6 +283,9 @@ fn run<E: Engine>(
         let key = key?;
         let source = crate::modules::source(&key, setup.cache.as_deref())?;
         let mut runtime = Runtime::<E>::new().map_err(|e| e.to_string())?;
+        if let Some(canvases) = runtime.host.borrow_mut().canvases.as_mut() {
+            canvases.fonts.inherit(fonts);
+        }
         let is_url = url::Url::parse(&key).is_ok();
         runtime.set_script(&Setup { file: (!is_url).then(|| key.clone()), ..setup }).map_err(|e| e.to_string())?;
         // A script from the web has its URL as its location, as a file its file's:
@@ -288,7 +298,7 @@ fn run<E: Engine>(
         if let Kind::Dedicated(directory) = &kind {
             runtime.host.borrow_mut().private_directory.clone_from(directory);
         }
-        become_worker(&mut runtime, name, outbox.clone(), matches!(kind, Kind::Shared)).map_err(|e| e.to_string())?;
+        become_worker(&mut runtime, &name, outbox.clone(), matches!(kind, Kind::Shared)).map_err(|e| e.to_string())?;
         Ok((runtime, source))
     })();
     let (mut runtime, source) = match started {
@@ -304,6 +314,10 @@ fn run<E: Engine>(
     }
     let clock = Instant::now();
     loop {
+        let fonts = runtime.take_added_fonts();
+        if !fonts.is_empty() {
+            outbox.tell(|| FromWorker::Fonts(fonts.clone()));
+        }
         let output = runtime.take_output();
         if !output.is_empty() && !outbox.tell(|| FromWorker::Output(output.clone())) || !outbox.is_listened_to() {
             break;
@@ -438,6 +452,12 @@ pub(crate) fn poll<H: Clone>(call: &mut dyn Call<H>) -> Result<(), Error> {
                     let mut host = host.borrow_mut();
                     for line in lines {
                         host.print(line);
+                    }
+                    continue;
+                }
+                FromWorker::Fonts(fonts) => {
+                    if let Some(canvases) = call.host()?.borrow_mut().canvases.as_mut() {
+                        canvases.fonts.added.extend(fonts);
                     }
                     continue;
                 }
