@@ -43,6 +43,30 @@ fn runs_paperscript_with_console_and_paper_globals<E: Engine>() {
     }
 }
 
+fn outlines_are_those_of_the_items_paths<E: Engine>() {
+    use scriptographer_runtime::overlay::kurbo::{PathEl, Shape as _};
+    use scriptographer_runtime::overlay::{Point, Rect};
+    let mut runtime = Runtime::<E>::new().unwrap();
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    let triangle = serde_json::json!(["Path", { "segments": [[0, 0], [10, 0], [10, 10]], "closed": true }]);
+    let items = [
+        // A group that keeps its own matrix, moving its triangle 100 to the right:
+        serde_json::json!(["Group", { "applyMatrix": false, "matrix": [1, 0, 0, 1, 100, 0], "children": [triangle] }]),
+        serde_json::json!(["CompoundPath", { "children": [
+            ["Path", { "segments": [[0, 0], [[20, 0], [0, 10], [0, 0]]] }],
+            ["Path", { "segments": [[50, 50], [60, 50]] }],
+        ] }]),
+    ];
+    let outlines = runtime.outlines(&scope, &items).unwrap();
+    let [moved, curved, line] = outlines.as_slice() else { panic!("{outlines:?}") };
+    assert_eq!(moved.bounding_box(), Rect::new(100.0, 0.0, 110.0, 10.0));
+    assert_eq!(moved.elements().last(), Some(&PathEl::ClosePath));
+    assert_eq!(curved.elements()[1], PathEl::CurveTo(Point::new(0.0, 0.0), Point::new(20.0, 10.0), Point::new(20.0, 0.0)));
+    assert_eq!(line.elements(), [PathEl::MoveTo(Point::new(50.0, 50.0)), PathEl::LineTo(Point::new(60.0, 50.0))]);
+    // The items went into no project:
+    runtime.execute(&scope, "if (!project.isEmpty()) throw new Error(project.exportJSON())").unwrap();
+}
+
 fn paperscript_operators_work_on_points<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
@@ -2984,6 +3008,11 @@ macro_rules! engine_tests {
             #[test]
             fn event_handlers_are_listeners() {
                 super::event_handlers_are_listeners::<$engine>();
+            }
+
+            #[test]
+            fn outlines_are_those_of_the_items_paths() {
+                super::outlines_are_those_of_the_items_paths::<$engine>();
             }
 
             #[test]
