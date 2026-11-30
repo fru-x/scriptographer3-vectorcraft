@@ -1615,12 +1615,13 @@ fn draw_handlers_draw_where_the_view_shows_the_items<E: Engine>() {
     assert!(draw_overlay(&mut runtime, view).is_none());
 }
 
-/// What the draw handlers draw comes as commands in the view's points too: colours as vectors,
-/// with strokes scaled by the view, a gradient as the pixels it covers, and all of it as pixels
-/// when a handler composites other than over what's there.
+/// What the draw handlers draw comes as commands in the view's points too: colours and gradients
+/// as vectors, with strokes scaled by the view, a shadow or a gradient blended in Oklab as the
+/// pixels it covers, and all of it as pixels when a handler composites other than over what's
+/// there.
 fn draw_handlers_record_vectors<E: Engine>() {
     use vectorcraft_scriptographer::overlay::kurbo::Shape as _;
-    use vectorcraft_scriptographer::overlay::{Command, Rect};
+    use vectorcraft_scriptographer::overlay::{Command, Gradient, Paint, Point, Rect, Stop};
     let (s, _, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
@@ -1639,18 +1640,34 @@ fn draw_handlers_record_vectors<E: Engine>() {
         runtime.record_overlay(&project, view).unwrap().map(|r| r.commands).unwrap_or_default()
     };
     let commands = record(&mut runtime, "ctx.fillStyle = 'red'; ctx.globalAlpha = 0.5; ctx.fillRect(x, y, 4, 4)");
-    let [Command::Fill { path, color, even_odd: false }] = commands.as_slice() else { panic!("{commands:?}") };
+    let [Command::Fill { path, paint: Paint::Solid(color), even_odd: false }] = commands.as_slice() else { panic!("{commands:?}") };
     // a, at (10, 10), is at (20, 20) in the view's points:
     assert_eq!((path.bounding_box(), *color), (Rect::new(20.0, 20.0, 28.0, 28.0), [1.0, 0.0, 0.0, 0.5]));
     let commands = record(&mut runtime, "ctx.lineWidth = 1.5; ctx.setLineDash([2, 1]); ctx.strokeRect(x, y, 4, 4)");
     let [Command::Stroke { width, dash, .. }] = commands.as_slice() else { panic!("{commands:?}") };
     assert_eq!((*width, dash.as_slice()), (3.0, [4.0, 2.0].as_slice()), "as wide as the view shows it");
-    let gradient = "const g = ctx.createLinearGradient(x, y, x + 4, y); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue')";
-    let commands =
-        record(&mut runtime, &format!("{gradient}; ctx.fillStyle = g; ctx.fillRect(x, y, 4, 4); ctx.fillStyle = 'red'; ctx.fillRect(x, y, 1, 1)"));
-    let [Command::Image { rect, image }, Command::Fill { .. }] = commands.as_slice() else { panic!("{commands:?}") };
-    assert!(rect.contains_rect(Rect::new(20.0, 20.0, 28.0, 28.0)) && rect.width() < 12.0, "{rect:?}");
-    assert_eq!((f64::from(image.width()), f64::from(image.height())), (rect.width() * 2.0, rect.height() * 2.0), "at the screen's pixels");
+    let gradient = |end: &str| {
+        format!("const g = ctx.createLinearGradient(x, y, x + 4, y); g.addColorStop(0, 'red'); g.addColorStop(1, '{end}'); ctx.fillStyle = g")
+    };
+    let commands = record(&mut runtime, &format!("{}; ctx.fillRect(x, y, 4, 4)", gradient("blue")));
+    let [Command::Fill { paint: Paint::Gradient { kind: Gradient::Linear { start, end }, stops, transform, fallback }, .. }] = commands.as_slice()
+    else {
+        panic!("{commands:?}")
+    };
+    assert_eq!((*transform * *start, *transform * *end), (Point::new(20.0, 20.0), Point::new(28.0, 20.0)), "its line in the view");
+    assert_eq!(stops.as_slice(), [Stop { offset: 0.0, color: [1.0, 0.0, 0.0, 1.0] }, Stop { offset: 1.0, color: [0.0, 0.0, 1.0, 1.0] }]);
+    // With the drawing's pixels, for a host that can't draw it:
+    assert!(fallback.rect.contains_rect(Rect::new(20.0, 20.0, 28.0, 28.0)) && fallback.rect.width() < 12.0, "{:?}", fallback.rect);
+    let size = (f64::from(fallback.image.width()), f64::from(fallback.image.height()));
+    assert_eq!(size, (fallback.rect.width() * 2.0, fallback.rect.height() * 2.0), "at the screen's pixels");
+    // A colour in a syntax other than the legacy one blends the gradient in Oklab, which vectors don't:
+    let commands = record(
+        &mut runtime,
+        &format!("{}; ctx.fillRect(x, y, 4, 4); ctx.fillStyle = 'red'; ctx.fillRect(x, y, 1, 1)", gradient("color(srgb 0 0 1)")),
+    );
+    assert!(matches!(commands.as_slice(), [Command::Image { .. }, Command::Fill { .. }]), "{commands:?}");
+    let commands = record(&mut runtime, "ctx.shadowColor = 'black'; ctx.shadowBlur = 2; ctx.fillRect(x, y, 4, 4)");
+    assert!(matches!(commands.as_slice(), [Command::Image { .. }]), "{commands:?}");
     let commands = record(&mut runtime, "ctx.fillRect(x, y, 4, 4); ctx.globalCompositeOperation = 'destination-out'; ctx.fillRect(x, y, 2, 2)");
     assert!(matches!(commands.as_slice(), [Command::Image { .. }]), "{commands:?}");
     assert!(record(&mut runtime, "").is_empty(), "nothing drawn");

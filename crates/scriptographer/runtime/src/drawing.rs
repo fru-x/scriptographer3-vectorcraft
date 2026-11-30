@@ -19,11 +19,12 @@
 use std::sync::Arc;
 
 use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
+use vello_cpu::color::{ColorSpaceTag, Srgb};
 use vello_cpu::kurbo::{Affine, Arc as ArcSegment, BezPath, Cap, Join, ParamCurveNearest, PathEl, Point, Rect, Shape as _, Stroke, StrokeOpts, Vec2};
-use vello_cpu::peniko::{self, BlendMode, Color, ColorStop, Compose, Extend, Fill, ImageQuality, ImageSampler, Mix};
+use vello_cpu::peniko::{self, BlendMode, Color, ColorStop, Compose, Extend, Fill, GradientKind, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
-use crate::overlay::{Command, Image};
+use crate::overlay::{self, Command, Fallback, Image, Stop};
 use crate::{Call, Error, Value};
 
 /// A context property: its name, its value on a new canvas, and the values it takes; others are
@@ -493,12 +494,14 @@ pub(crate) struct Drawn {
 }
 
 /// What a drawing draws: a path filled, in pixels, or a path stroked, in user space.
+#[derive(Clone)]
 enum Shape {
     Fill { path: BezPath, rule: Fill },
     Stroke { path: BezPath, stroke: Stroke },
 }
 
 /// A drawing kept until the canvas's pixels are read: how [`Surface::draw`] was given it.
+#[derive(Clone)]
 struct Drawing {
     shape: Shape,
     /// Its paint, in the user space of `transform`.
@@ -568,32 +571,27 @@ impl Drawing {
         }
     }
 
-    /// Adds it to `commands`, through `to_points` from pixels: as vectors when it's in a colour,
-    /// without shadow or filters, else as the pixels it covers on the canvas `canvas`.
+    /// Adds it to `commands`, through `to_points` from pixels: as vectors when it paints with a
+    /// colour or a gradient vectors can draw, without shadow or filters, else as the pixels it
+    /// covers on the canvas `canvas`.
     fn record(self, commands: &mut Vec<Command>, to_points: Affine, canvas: Rect) {
-        let color = match &self.style {
-            Style::Color(color) if self.shadow.is_none() && self.filters.is_empty() => color.multiply_alpha(self.alpha).components,
-            _ => {
-                let area = self.bounds.intersect(canvas).expand();
-                if !area.is_zero_area() {
-                    let mut pixels = Pixmap::new(area.width() as u16, area.height() as u16);
-                    render(vec![self], &mut pixels, area, canvas, None, false);
-                    commands.push(Command::Image { rect: to_points.transform_rect_bbox(area), image: Image::new(Arc::new(pixels)) });
-                }
-                return;
+        let Some(paint) = self.paint(to_points, canvas) else {
+            if let Some(Fallback { rect, image }) = self.pixels(to_points, canvas) {
+                commands.push(Command::Image { rect, image });
             }
+            return;
         };
         for (clip, rule) in &self.clips {
             commands.push(Command::PushClip { path: cubics(to_points * clip.clone()), even_odd: *rule == Fill::EvenOdd });
         }
         commands.push(match self.shape {
-            Shape::Fill { path, rule } => Command::Fill { path: cubics(to_points * path), color, even_odd: rule == Fill::EvenOdd },
+            Shape::Fill { path, rule } => Command::Fill { path: cubics(to_points * path), paint, even_odd: rule == Fill::EvenOdd },
             Shape::Stroke { path, stroke } => {
                 let transform = to_points * self.transform;
                 match uniform_scale(transform) {
                     Some(scale) => Command::Stroke {
                         path: cubics(transform * path),
-                        color,
+                        paint,
                         width: stroke.width * scale,
                         cap: stroke.start_cap,
                         join: stroke.join,
@@ -604,7 +602,7 @@ impl Drawing {
                     // A stroke scaled more one way than the other is its outline, filled.
                     None => {
                         let outline = vello_cpu::kurbo::stroke(path, &stroke, &StrokeOpts::default(), STROKE_TOLERANCE);
-                        Command::Fill { path: cubics(transform * outline), color, even_odd: false }
+                        Command::Fill { path: cubics(transform * outline), paint, even_odd: false }
                     }
                 }
             }
@@ -612,6 +610,54 @@ impl Drawing {
         for _ in &self.clips {
             commands.push(Command::PopClip);
         }
+    }
+
+    /// Its paint for a recording, through `to_points` from pixels; none when vectors can't draw it:
+    /// with a shadow or filters, a pattern, a conic gradient, or one that blends in Oklab.
+    fn paint(&self, to_points: Affine, canvas: Rect) -> Option<overlay::Paint> {
+        if self.shadow.is_some() || !self.filters.is_empty() {
+            return None;
+        }
+        match &self.style {
+            Style::Color(color) => Some(overlay::Paint::Solid(color.multiply_alpha(self.alpha).components)),
+            Style::Gradient(gradient, local) if gradient.interpolation_cs == ColorSpaceTag::Srgb => {
+                let kind = match gradient.kind {
+                    GradientKind::Linear(line) => overlay::Gradient::Linear { start: line.start, end: line.end },
+                    GradientKind::Radial(circles) => overlay::Gradient::Radial {
+                        start_center: circles.start_center,
+                        start_radius: f64::from(circles.start_radius),
+                        end_center: circles.end_center,
+                        end_radius: f64::from(circles.end_radius),
+                    },
+                    GradientKind::Sweep(_) => return None,
+                };
+                let stops = gradient
+                    .stops
+                    .iter()
+                    .map(|stop| {
+                        let color = stop.color.to_alpha_color::<Srgb>().multiply_alpha(self.alpha);
+                        Stop { offset: stop.offset, color: color.components }
+                    })
+                    .collect();
+                // Both shapes paint in user space (`render_shape`).
+                let transform = to_points * self.transform * *local;
+                let fallback = Box::new(self.pixels(to_points, canvas)?);
+                Some(overlay::Paint::Gradient { kind, stops, transform, fallback })
+            }
+            _ => None,
+        }
+    }
+
+    /// It rendered alone, as the pixels it covers on the canvas `canvas`, with their rectangle
+    /// through `to_points`; none when it covers none.
+    fn pixels(&self, to_points: Affine, canvas: Rect) -> Option<Fallback> {
+        let area = self.bounds.intersect(canvas).expand();
+        if area.is_zero_area() {
+            return None;
+        }
+        let mut pixels = Pixmap::new(area.width() as u16, area.height() as u16);
+        render(vec![self.clone()], &mut pixels, area, canvas, None, false);
+        Some(Fallback { rect: to_points.transform_rect_bbox(area), image: Image::new(Arc::new(pixels)) })
     }
 
     /// Renders its shape with its paint into `scene`, through `offset` from pixels.

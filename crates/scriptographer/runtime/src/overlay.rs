@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use vello_cpu::Pixmap;
-pub use vello_cpu::kurbo::{self, BezPath, Cap, Join, Rect};
+pub use vello_cpu::kurbo::{self, Affine, BezPath, Cap, Join, Point, Rect};
 
 use crate::{Call, Engine, Error, Runtime, Value, call_bundle, object};
 
@@ -66,18 +66,17 @@ pub struct Recording {
 }
 
 /// A drawing command of a [`Recording`]. Paths have moves, lines, cubic curves and closes only.
-/// Colours are straight RGBA, from 0 to 1, with the context's `globalAlpha` in.
 #[derive(Clone, Debug)]
 pub enum Command {
     Fill {
         path: BezPath,
-        color: [f32; 4],
+        paint: Paint,
         even_odd: bool,
     },
     /// The dashes in points, as the width.
     Stroke {
         path: BezPath,
-        color: [f32; 4],
+        paint: Paint,
         width: f64,
         cap: Cap,
         join: Join,
@@ -85,9 +84,9 @@ pub enum Command {
         dash: Vec<f64>,
         dash_offset: f64,
     },
-    /// Pixels for what vectors can't draw (gradients, patterns, images, shadows, filters), at the
-    /// view's pixel ratio, in `rect`. When a handler composites other than over what's there, all
-    /// of the overlay is one.
+    /// Pixels for what vectors can't draw (patterns, images, shadows, filters, conic gradients and
+    /// those that blend their colours in Oklab), at the view's pixel ratio, in `rect`. When a
+    /// handler composites other than over what's there, all of the overlay is one.
     Image {
         rect: Rect,
         image: Image,
@@ -98,6 +97,43 @@ pub enum Command {
         even_odd: bool,
     },
     PopClip,
+}
+
+/// What a fill or stroke paints with. Colours are straight RGBA, from 0 to 1, with the context's
+/// `globalAlpha` in.
+#[derive(Clone, Debug)]
+pub enum Paint {
+    Solid([f32; 4]),
+    /// A gradient as the canvas defines it, in its own space, which `transform` takes to the view's
+    /// points; padded with its end colours beyond its stops. With the drawing rendered, for a host
+    /// that can't draw it.
+    Gradient {
+        kind: Gradient,
+        stops: Vec<Stop>,
+        transform: Affine,
+        fallback: Box<Fallback>,
+    },
+}
+
+/// A gradient's geometry: `createLinearGradient()`'s line, or `createRadialGradient()`'s circles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gradient {
+    Linear { start: Point, end: Point },
+    Radial { start_center: Point, start_radius: f64, end_center: Point, end_radius: f64 },
+}
+
+/// A gradient's colour stop: its offset, from 0 to 1, and its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub offset: f32,
+    pub color: [f32; 4],
+}
+
+/// The pixels a drawing covers, at the view's pixel ratio, in `rect`.
+#[derive(Clone, Debug)]
+pub struct Fallback {
+    pub rect: Rect,
+    pub image: Image,
 }
 
 /// The pixels of a [`Command::Image`].
