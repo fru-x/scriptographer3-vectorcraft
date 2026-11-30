@@ -14,7 +14,7 @@
 //! `WPT_FILTER=text` runs only the files whose path contains `text` and prints each test's result
 //! and message, without checking the list.
 //!
-//! What fails, by cause (2026-10-26: 7689 of 9325 pass, 7598 of the standard's 9195 and 91 of
+//! What fails, by cause (2026-11-30: 7693 of 9325 pass, 7602 of the standard's 9195 and 91 of
 //! the 130 tentative ones), to come back to; most of it rarely matters to a script. `docs/gaps.md`
 //! (G6) sums it up:
 //!
@@ -35,9 +35,8 @@
 //!   `v` flag (`[[a-z]--a]`).
 //! - Web Locks (5): scripts are secure contexts, also the test that expects one that isn't;
 //!   `navigator.locks` is the navigator's own, not its prototype's; and storage buckets.
-//! - Text (canvas/text, 9): colour emoji, which VectorCraft's text has no glyphs for (bitmap and
-//!   COLR fonts); fonts whose family, style and version are another's (the `CanvasTest` variants),
-//!   which the app's font database keeps one of; `lang`, which shaping doesn't take.
+//! - Text (canvas/text, 5): colour emoji, which the canvas draws only as outlines (bitmap and COLR
+//!   fonts have none); `lang`, which shaping doesn't take.
 //! - `beginLayer()`/`endLayer()` and `CanvasFilter` (about 30): tentative APIs only Chrome has;
 //!   `filter`'s colour functions (`grayscale()`, `url()` …), which vello_cpu doesn't have.
 //! - A worker's matrices (css/geometry, 12): a script has a window, so `new DOMMatrix(text)`

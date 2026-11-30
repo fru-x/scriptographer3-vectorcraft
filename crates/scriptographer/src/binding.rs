@@ -122,6 +122,20 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         let natives = crate::script_effects::natives(runtime.engine())?;
         runtime.add_natives("effects", natives)?;
         runtime.host().borrow_mut().set_bridge(State::<E::Handle>::default());
+        // Canvases find the installed fonts themselves; the others the app's text has loaded
+        // (bundled, craft-fonts' and those added, which have no file) they get from it, sharing
+        // their bytes.
+        let mut files = Vec::new();
+        for face in vectorcraft_text::FontDb::global().loaded_faces().into_iter().filter(|face| face.path().is_none()) {
+            if !files.iter().any(|file: &FaceFile| std::ptr::eq(file.as_ref(), face.file_data())) {
+                files.push(FaceFile(face));
+            }
+        }
+        for file in files {
+            runtime.add_font(Arc::new(file));
+        }
+        // Text in no family it finds is in the app's default one, as the document's is.
+        runtime.set_fallback_family(&vectorcraft_doc::CharStyle::default().font_family);
         Ok(runtime)
     }
 
@@ -692,12 +706,33 @@ fn get_image<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: 
     Ok(Value::Js(canvas))
 }
 
+/// The file of a font face of VectorCraft's text, which a runtime's canvases read without a copy.
+struct FaceFile(Arc<vectorcraft_text::FontFace>);
+
+impl AsRef<[u8]> for FaceFile {
+    fn as_ref(&self) -> &[u8] {
+        self.0.file_data()
+    }
+}
+
+/// Adds the fonts the script added since this was last called (`FontFace`) to VectorCraft's font
+/// database, so the document's text has them as its canvases do.
+pub(crate) fn keep_added_fonts<H>(host: &std::cell::RefCell<crate::Host<H>>) {
+    let fonts = host.borrow_mut().take_added_fonts();
+    for font in fonts {
+        vectorcraft_text::FontDb::global().add_font(font);
+    }
+}
+
 /// `source.layOut(json, start, key)`: the layout of a text item, by VectorCraft's text layout: of
 /// the text object of `key` itself when the script didn't change it (`json` is null), else of its
 /// JSON as the script holds it, starting from that text object where there is one, so what
 /// Paper.js has no form for, as text wraps, stays, see Paper.js's `Project#host`. A frame of a
 /// thread holds the whole story, laid out from `start`, where the frame before it ends.
 fn lay_out<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    // A font the script added this turn is one the text may be in.
+    let host = call.host()?;
+    keep_added_fonts(&host);
     let start = match args.get(1) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
         _ => 0,

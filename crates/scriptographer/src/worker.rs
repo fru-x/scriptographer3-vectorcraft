@@ -255,6 +255,7 @@ impl<E: Engine> Script<E> {
     }
 
     fn done(&mut self, error: Option<String>) -> Reply {
+        crate::binding::keep_added_fonts(self.runtime.host());
         let tool = self.runtime.has_tool(&self.scope).unwrap_or(false);
         let keys = tool && self.runtime.has_key_handlers(&self.scope).unwrap_or(false);
         let (palettes, error) = match self.runtime.take_palettes() {

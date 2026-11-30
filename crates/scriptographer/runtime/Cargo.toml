@@ -16,10 +16,13 @@ v8 = ["dep:v8"]
 boa = ["dep:boa_engine"]
 
 [dependencies]
-vectorcraft-doc = { workspace = true }
-craft-geom = { workspace = true }
-# Text measuring on the canvas, with the app's fonts and shaping.
-vectorcraft-text = { workspace = true }
+# Text on the canvas, laid out in the fonts fontique finds installed (CoreText, DirectWrite,
+# fontconfig; on the desktop only) and those the host and the script add; skrifa draws its glyphs,
+# at the version parley shapes with.
+parley = { version = "0.13", default-features = false, features = ["std"] }
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+# A synthesised bold's outlines, united with the line along them.
+linesweeper = { workspace = true }
 # The canvas's pixels, and drawing on them, as the app's renderer draws.
 vello_cpu = { workspace = true }
 # vello_cpu's filters, for shadows and `filter`.
@@ -28,7 +31,7 @@ vello_common = { version = "0.2", default-features = false }
 image = { workspace = true }
 # Naming each script's `localStorage` file for its path.
 sha2 = { version = "0.10", default-features = false }
-# The grapheme clusters of `TextMetrics`, as the app's text editing has them.
+# The grapheme clusters of `TextMetrics`.
 unicode-segmentation = "1.13"
 # Resolving `import` specifiers against modules from the web.
 url = "2"
@@ -40,13 +43,11 @@ svgtypes = "0.16"
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The tests measure and draw text in the bundled fonts (the workspace leaves turning them on to the
-# engine).
-vectorcraft-text = { workspace = true, features = ["bundled-fonts"] }
 # vello_cpu as the app builds it, with its threads.
 vello_cpu = { workspace = true, features = ["multithreading"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+parley = { version = "0.13", features = ["system"] }
 v8 = { workspace = true, optional = true }
 # `crypto.getRandomValues()` and `randomUUID()` (src/web.rs; browsers have their own).
 getrandom = "0.3"

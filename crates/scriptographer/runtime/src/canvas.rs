@@ -2,17 +2,23 @@
 //! vello_cpu pixmap and drawing state per canvas, in a slot the canvas's object names, which it
 //! frees when the script drops the canvas. A canvas is its own 2D context, with `fillRect`,
 //! `clearRect`, `getImageData`, `putImageData`, `convertToBlob()` (PNG), and text measuring
-//! (`font`, `measureText()`) with the app's fonts and shaping (VectorCraft's text crate,
-//! harfrust). It draws as [`drawing`] describes.
+//! (`font`, `measureText()`), laid out by parley in the installed fonts and those the host and the
+//! script add. It draws as [`drawing`] describes.
 //!
 //! Paper.js resolves CSS colours with it (it fills a pixel with the colour and reads it back), and
 //! measures `PointText` with it.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use parley::fontique::{Attributes, Blob, Collection, CollectionOptions, QueryFamily, QueryFont};
+use parley::setting::Tag;
+use parley::{
+    BaseDirection, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle, FontWeight, FontWidth, GenericFamily, Layout,
+    LayoutContext, PositionedLayoutItem, StyleProperty, WhiteSpaceCollapse,
+};
 use vello_cpu::Pixmap;
 use vello_cpu::color::PremulRgba8;
-use vello_cpu::kurbo::BezPath;
+use vello_cpu::kurbo::{Affine, BezPath, Point, Rect, Shape as _, Stroke, StrokeOpts};
 
 use crate::bitmap;
 use crate::drawing::{self, Paint, Surface};
@@ -25,19 +31,20 @@ pub(crate) const SIDE: f64 = 16384.0;
 pub(crate) const AREA: f64 = 16384.0 * 16384.0 / 4.0;
 
 /// The slots of every canvas and `ImageBitmap` (their pixels and drawing state), `Path2D` and
-/// gradient or pattern, by their numbers, which their objects in core's `src/canvas.js` keep; and the
+/// gradient or pattern, by their numbers, which their objects in core's `src/canvas.js` keep; the
 /// fonts the script added to its `FontFaceSet`, as the family it named each and the families of
-/// the font, as VectorCraft's font database knows them.
+/// the font, as the canvases' fonts know them; and those fonts.
 pub(crate) struct Canvases<H> {
     pub surfaces: Vec<Option<Surface<H>>>,
     pub paths: Vec<Option<BezPath>>,
     pub paints: Vec<Option<Paint>>,
     faces: Vec<(String, String)>,
+    pub fonts: Fonts,
 }
 
 impl<H> Default for Canvases<H> {
     fn default() -> Self {
-        Self { surfaces: Vec::new(), paths: Vec::new(), paints: Vec::new(), faces: Vec::new() }
+        Self { surfaces: Vec::new(), paths: Vec::new(), paints: Vec::new(), faces: Vec::new(), fonts: Fonts::default() }
     }
 }
 
@@ -452,8 +459,12 @@ fn measure_text<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value
     };
     let style = text_style(call, this)?;
     let text = canvas_text(&text);
-    let laid = layout(&text, &style);
-    let measured = measure_layout(&laid, &style.font);
+    let (measured, clusters) = with_canvases(call, |canvases| {
+        let (glyphs, first) = layout(&mut canvases.fonts, &text, &style);
+        let measured = measure_layout(&glyphs, first.as_ref(), &style.font);
+        let clusters = clusters(&text, &glyphs, measured.anchor(&style));
+        (measured, clusters)
+    })?;
     let (x, y) = measured.anchor(&style);
     let metrics = call.new_object()?;
     for (key, value) in [
@@ -472,28 +483,23 @@ fn measure_text<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value
     ] {
         call.set(&metrics, key, &Value::Number(value))?;
     }
-    let clusters = call.new_float64_array(&clusters(&text, &laid, (x, y)))?;
+    let clusters = call.new_float64_array(&clusters)?;
     call.set(&metrics, "clusters", &Value::Js(clusters))?;
     Ok(Value::Js(metrics))
 }
 
-/// The grapheme clusters of `text` as `laid` out, eight numbers each: the cluster's start and end
-/// in UTF-16 code units, its left and its advance, and its ink's left, right, top and bottom,
-/// from `anchor` (heights above it).
-fn clusters(text: &str, laid: &vectorcraft_text::TextLayout, (x, y): (f64, f64)) -> Vec<f64> {
-    use craft_geom::Shape as _;
+/// The grapheme clusters of `text` as its `glyphs` are laid out, eight numbers each: the cluster's
+/// start and end in UTF-16 code units, its left and its advance, and its ink's left, right, top
+/// and bottom, from `anchor` (heights above it).
+fn clusters(text: &str, glyphs: &[Placed], (x, y): (f64, f64)) -> Vec<f64> {
     use unicode_segmentation::UnicodeSegmentation as _;
-    let start = laid.glyphs.first().map_or(0.0, |g| g.origin.x);
-    let baseline = laid.lines.first().map_or(0.0, |l| l.baseline);
     let (mut out, mut unit, mut pen) = (Vec::new(), 0, 0.0);
     for (at, grapheme) in text.grapheme_indices(true) {
-        let glyphs: Vec<_> = laid.glyphs.iter().filter(|g| (at..at + grapheme.len()).contains(&g.byte)).collect();
-        let left = glyphs.iter().map(|g| g.origin.x - start).reduce(f64::min).unwrap_or(pen);
+        let glyphs: Vec<&Placed> = glyphs.iter().filter(|g| (at..at + grapheme.len()).contains(&g.byte)).collect();
+        let left = glyphs.iter().map(|g| g.x).reduce(f64::min).unwrap_or(pen);
         let advance: f64 = glyphs.iter().map(|g| g.advance).sum();
         pen = left + advance;
-        let ink = glyphs.iter().filter(|g| !g.outline.elements().is_empty()).map(|g| g.outline.bounding_box()).reduce(|a, b| a.union(b));
-        let (ink_left, ink_right, top, bottom) =
-            ink.map_or((left, left, 0.0, 0.0), |ink| (ink.x0 - start, ink.x1 - start, baseline - ink.y0, baseline - ink.y1));
+        let (ink_left, ink_right, top, bottom) = ink(glyphs.iter().copied()).map_or((left, left, 0.0, 0.0), |ink| (ink.x0, ink.x1, -ink.y0, -ink.y1));
         let units = grapheme.encode_utf16().count();
         out.extend([unit as f64, (unit + units) as f64, left - x, advance, ink_left - x, ink_right - x, top - y, bottom - y]);
         unit += units;
@@ -727,43 +733,30 @@ impl Font {
         parts.join(" ")
     }
 
-    fn bold(&self) -> bool {
-        self.weight >= 600
+    /// The families as parley takes them, CSS's generic ones as such, then the host's `fallback`
+    /// family, and `sans-serif` after them all, as browsers fall back to their default font.
+    fn family_names<'a>(&'a self, fallback: Option<&'a str>) -> Vec<FontFamilyName<'a>> {
+        let mut names: Vec<FontFamilyName<'_>> = self
+            .families
+            .iter()
+            .map(|family| match GENERIC.contains(&family.as_str()).then(|| GenericFamily::parse(family)).flatten() {
+                Some(generic) => FontFamilyName::Generic(generic),
+                None => FontFamilyName::named(family),
+            })
+            .collect();
+        names.extend(fallback.map(FontFamilyName::named));
+        if !names.contains(&FontFamilyName::Generic(GenericFamily::SansSerif)) {
+            names.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+        }
+        names
     }
 
-    /// The font style VectorCraft's font database knows.
-    fn style(&self) -> &'static str {
-        match (self.bold(), self.style.is_some()) {
-            (true, true) => "Bold Italic",
-            (true, false) => "Bold",
-            (false, true) => "Italic",
-            (false, false) => "Regular",
+    fn attributes(&self) -> Attributes {
+        Attributes {
+            width: self.stretch.and_then(FontWidth::parse_css).unwrap_or_default(),
+            weight: FontWeight::new(f32::from(self.weight)),
+            style: self.style.and_then(FontStyle::parse_css).unwrap_or_default(),
         }
-    }
-
-    /// The first of the families that is installed, CSS's generic families as typical faces for
-    /// them; the app's default family when none is.
-    fn family(&self) -> String {
-        let db = vectorcraft_text::FontDb::global();
-        let installed = |family: &str| db.resolve(family, self.style()).is_some_and(|(_, m)| m != vectorcraft_text::FontMatch::Missing);
-        for family in &self.families {
-            let candidates: &[&str] = match family.to_ascii_lowercase().as_str() {
-                "sans-serif" | "system-ui" => &["Helvetica", "Arial", "Helvetica Neue", "Liberation Sans", "DejaVu Sans", "Source Sans 3"],
-                "serif" => &["Times", "Times New Roman", "Georgia", "Liberation Serif", "DejaVu Serif"],
-                "monospace" => &["Menlo", "Courier New", "Consolas", "Liberation Mono", "DejaVu Sans Mono", "Source Code Pro"],
-                "cursive" => &["Apple Chancery", "Comic Sans MS", "URW Chancery L"],
-                "fantasy" => &["Papyrus", "Impact"],
-                _ => &[],
-            };
-            if candidates.is_empty() {
-                if installed(family) {
-                    return family.clone();
-                }
-            } else if let Some(found) = candidates.iter().find(|c| installed(c)) {
-                return (*found).to_owned();
-            }
-        }
-        vectorcraft_doc::CharStyle::default().font_family
     }
 }
 
@@ -774,8 +767,8 @@ pub(crate) struct TextStyle {
     spacing: (String, String),
     /// Unless `fontKerning` is `none`.
     kerning: bool,
-    /// `fontVariantCaps`' or the font's `small-caps`.
-    small_caps: bool,
+    /// `fontVariantCaps`, `small-caps` when the font's is.
+    caps: String,
     align: String,
     baseline: String,
     /// `direction` is `rtl`.
@@ -792,7 +785,7 @@ pub(crate) fn text_style<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>) -> R
     let font = font_of(call, &font)?;
     let caps = text(call, "fontVariantCaps")?;
     Ok(TextStyle {
-        small_caps: font.small_caps || caps.ends_with("small-caps"),
+        caps: if font.small_caps && caps == "normal" { "small-caps".into() } else { caps },
         font,
         spacing: (text(call, "letterSpacing")?, text(call, "wordSpacing")?),
         kerning: text(call, "fontKerning")? != "none",
@@ -849,37 +842,237 @@ fn canvas_text(text: &str) -> String {
     text.replace(['\t', '\n', '\x0c', '\r'], " ").replace('\0', "\u{200b}")
 }
 
-/// `text` (as [`canvas_text`] gives it) laid out on one line in `style`, as the app lays out point
-/// type, with the canvas's `letterSpacing` after each character and its `wordSpacing` after each
-/// space (CSS lengths, an `em` the font's size).
-fn layout(text: &str, style: &TextStyle) -> vectorcraft_text::TextLayout {
-    let (font, rtl) = (&style.font, style.rtl);
-    let (letter, word) = &style.spacing;
-    let style = vectorcraft_doc::CharStyle {
-        font_family: font.family(),
-        font_style: font.style().into(),
-        size: font.size,
-        // A manual kerning of 0 replaces the font's pairs.
-        kerning: (!style.kerning).then_some(0.0),
-        small_caps: style.small_caps.then_some(70.0),
-        ..Default::default()
-    };
-    let mut object = vectorcraft_doc::TextObject::point(craft_geom::Point::ZERO, text, style);
-    // The paragraph runs as `direction` says, left to right without an element to inherit from.
-    object.para.direction = Some(if rtl { vectorcraft_doc::ParaDirection::RightToLeft } else { vectorcraft_doc::ParaDirection::LeftToRight });
-    let mut laid = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), &object);
-    let (letter, word) = (drawing::css_length(letter, font.size).unwrap_or(0.0), drawing::css_length(word, font.size).unwrap_or(0.0));
-    if letter != 0.0 || word != 0.0 {
-        // What the characters in `range` add: each its letter spacing, a space its word spacing.
-        let spacing = |range: &str| range.chars().map(|c| letter + if c == ' ' { word } else { 0.0 }).sum::<f64>();
-        for glyph in &mut laid.glyphs {
-            let before = spacing(text.get(..glyph.byte).unwrap_or_default());
-            glyph.advance += spacing(text.get(glyph.byte..glyph.byte + glyph.len).unwrap_or_default());
-            glyph.origin.x += before;
-            glyph.outline = craft_geom::Affine::translate((before, 0.0)) * &glyph.outline;
+/// The fonts the runtime's canvases set text in: the installed ones, the host's
+/// ([`crate::Runtime::add_font`]) and the script's (`addFont`), which wait in `added` until the
+/// host takes them ([`crate::Runtime::take_added_fonts`]); and parley's scratch space.
+pub(crate) struct Fonts {
+    context: FontContext,
+    layout: LayoutContext<()>,
+    pub host: HostFonts,
+    pub added: Vec<Vec<u8>>,
+}
+
+/// What the host gives the canvases ([`crate::Runtime::add_font`],
+/// [`crate::Runtime::set_fallback_family`]), which its workers' canvases get too.
+#[derive(Clone, Default)]
+pub(crate) struct HostFonts {
+    files: Vec<Blob<u8>>,
+    /// The family of text whose families none is found, before `sans-serif`.
+    pub fallback: Option<String>,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        // Finding the installed fonts reads each of their files: the runtimes share what one found.
+        static INSTALLED: OnceLock<Collection> = OnceLock::new();
+        let collection = INSTALLED.get_or_init(|| Collection::new(CollectionOptions::default())).clone();
+        Self {
+            context: FontContext { collection, source_cache: Default::default() },
+            layout: LayoutContext::new(),
+            host: HostFonts::default(),
+            added: Vec::new(),
         }
     }
-    laid
+}
+
+impl Fonts {
+    /// Adds the fonts of `data`, a font file or collection, and gives back their families; none
+    /// when it isn't one.
+    pub(crate) fn add(&mut self, data: Blob<u8>) -> Vec<String> {
+        let collection = &mut self.context.collection;
+        let mut families: Vec<String> =
+            collection.register_fonts(data, None).into_iter().filter_map(|(id, _)| collection.family_name(id).map(str::to_owned)).collect();
+        families.dedup();
+        families
+    }
+
+    /// Adds the host's font file or collection `data`: whether it is one.
+    pub(crate) fn add_host(&mut self, data: Blob<u8>) -> bool {
+        let added = !self.add(data.clone()).is_empty();
+        if added {
+            self.host.files.push(data);
+        }
+        added
+    }
+
+    /// Takes on what another runtime's host gave its canvases, as a worker its parent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inherit(&mut self, host: HostFonts) {
+        for file in &host.files {
+            self.add(file.clone());
+        }
+        self.host = host;
+    }
+}
+
+/// A glyph as [`layout`] places it: the start of its cluster in the text, its pen position from
+/// the start of the text and its advance, and its outline there, the start of the baseline at the
+/// origin (y grows downwards).
+struct Placed {
+    byte: usize,
+    x: f64,
+    advance: f64,
+    outline: BezPath,
+}
+
+/// How much a synthesised bold widens the strokes of its glyphs, of the font's size: as much as
+/// Skia, which browsers draw text with, widens them at sizes of 36 pixels and more.
+const EMBOLDEN: f64 = 1.0 / 32.0;
+
+/// The size small capitals that a font doesn't have are drawn at, of the font's size, as
+/// VectorCraft's text synthesises them.
+const SMALL_CAPS: f64 = 0.7;
+
+/// `text` (as [`canvas_text`] gives it) laid out by parley on one line in `style`, with the
+/// canvas's `letterSpacing` after each character and its `wordSpacing` after each space (CSS
+/// lengths, an `em` the font's size), and the first font of its families.
+fn layout(fonts: &mut Fonts, text: &str, style: &TextStyle) -> (Vec<Placed>, Option<QueryFont>) {
+    use skrifa::MetadataProvider as _;
+    let font = &style.font;
+    let families = font.family_names(fonts.host.fallback.as_deref());
+    let attributes = font.attributes();
+    let mut query = fonts.context.collection.query(&mut fonts.context.source_cache);
+    query.set_families(families.iter().map(|family| match family {
+        FontFamilyName::Named(name) => QueryFamily::Named(name),
+        FontFamilyName::Generic(generic) => QueryFamily::Generic(*generic),
+    }));
+    query.set_attributes(attributes);
+    let first = query.first_available_font();
+    drop(query);
+    let (letter, word) = &style.spacing;
+    let (letter, word) = (drawing::css_length(letter, font.size).unwrap_or(0.0), drawing::css_length(word, font.size).unwrap_or(0.0));
+    let caps: &[&[u8; 4]] = match style.caps.as_str() {
+        "small-caps" => &[b"smcp"],
+        "all-small-caps" => &[b"smcp", b"c2sc"],
+        "petite-caps" => &[b"pcap"],
+        "all-petite-caps" => &[b"pcap", b"c2pc"],
+        "unicase" => &[b"unic"],
+        "titling-caps" => &[b"titl"],
+        _ => &[],
+    };
+    // Small capitals the first font doesn't have are its capitals made smaller: the lowercase
+    // letters', and with `all-small-caps` the uppercase ones' too.
+    let synthesised = matches!(style.caps.as_str(), "small-caps" | "all-small-caps") && !first.as_ref().is_some_and(|f| has_features(f, caps));
+    let mut features: Vec<FontFeature> = if synthesised { Vec::new() } else { caps.iter().map(|tag| FontFeature::new(Tag::new(tag), 1)).collect() };
+    features.extend((!style.kerning).then(|| FontFeature::new(Tag::new(b"kern"), 0)));
+    // The text drawn, and where each of its characters starts in it and in `text`.
+    let (mut shown, mut starts, mut small) = (String::new(), Vec::new(), Vec::new());
+    for (at, c) in text.char_indices() {
+        let start = shown.len();
+        starts.push((start, at));
+        if synthesised && (c.is_lowercase() || c.is_uppercase() && style.caps == "all-small-caps") {
+            shown.extend(c.to_uppercase());
+            small.push(start..shown.len());
+        } else {
+            shown.push(c);
+        }
+    }
+    let byte = |shown: usize| starts.get(starts.partition_point(|(start, _)| *start <= shown).saturating_sub(1)).map_or(0, |(_, at)| *at);
+    let mut builder = fonts.layout.ranged_builder(&mut fonts.context, &shown, 1.0, false);
+    // The paragraph runs as `direction` says, left to right without an element to inherit from.
+    builder.set_base_direction(if style.rtl { BaseDirection::Rtl } else { BaseDirection::Ltr });
+    for property in [
+        StyleProperty::FontFamily(FontFamily::List(families.as_slice().into())),
+        StyleProperty::FontSize(font.size as f32),
+        StyleProperty::FontWidth(attributes.width),
+        StyleProperty::FontWeight(attributes.weight),
+        StyleProperty::FontStyle(attributes.style),
+        StyleProperty::FontFeatures(FontFeatures::List(features.into())),
+        StyleProperty::LetterSpacing(letter as f32),
+        StyleProperty::WordSpacing(word as f32),
+        StyleProperty::WhiteSpaceCollapse(WhiteSpaceCollapse::Preserve),
+    ] {
+        builder.push_default(property);
+    }
+    for range in small {
+        builder.push(StyleProperty::FontSize((font.size * SMALL_CAPS) as f32), range);
+    }
+    let mut laid: Layout<()> = builder.build(&shown);
+    laid.break_all_lines(None);
+    let mut glyphs = Vec::new();
+    for line in laid.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+            let run = glyph_run.run();
+            let (data, size) = (run.font(), run.font_size());
+            let outlines = skrifa::FontRef::from_index(data.data.data(), data.index).ok().map(|f| f.outline_glyphs());
+            let coords: Vec<_> = run.normalized_coords().iter().map(|c| skrifa::raw::types::F2Dot14::from_bits(c.to_bits())).collect();
+            // A synthesised oblique leans as far as fontique says, a synthesised bold is wider.
+            let synthesis = run.synthesis();
+            let skew = synthesis.skew().map_or(0.0, |degrees| f64::from(degrees).to_radians().tan());
+            let mut x = f64::from(glyph_run.offset());
+            for cluster in glyph_run.run().visual_clusters() {
+                for glyph in cluster.glyphs() {
+                    let mut outline = BezPath::new();
+                    if let Some(drawn) = outlines.as_ref().and_then(|o| o.get(skrifa::GlyphId::new(glyph.id))) {
+                        let place = Affine::translate((x + f64::from(glyph.x), f64::from(glyph.y))) * Affine::FLIP_Y * Affine::skew(skew, 0.0);
+                        let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::new(size), coords.as_slice());
+                        let _ = drawn.draw(settings, &mut Pen(&mut outline, place));
+                    }
+                    if synthesis.embolden() {
+                        outline = emboldened(outline, f64::from(size) * EMBOLDEN);
+                    }
+                    glyphs.push(Placed { byte: byte(cluster.text_range().start), x, advance: f64::from(glyph.advance), outline });
+                    x += f64::from(glyph.advance);
+                }
+            }
+        }
+    }
+    (glyphs, first)
+}
+
+/// Whether `font` has all the OpenType substitutions `tags`.
+fn has_features(font: &QueryFont, tags: &[&[u8; 4]]) -> bool {
+    use skrifa::raw::TableProvider as _;
+    let Some(gsub) = skrifa::FontRef::from_index(font.blob.data(), font.index).ok().and_then(|f| f.gsub().ok()) else {
+        return false;
+    };
+    let Ok(list) = gsub.feature_list() else {
+        return false;
+    };
+    tags.iter().all(|tag| list.feature_records().iter().any(|r| r.feature_tag() == skrifa::raw::types::Tag::new(tag)))
+}
+
+/// `outline` with its strokes `width` wider, half of it on each side, as a synthesised bold draws
+/// it: the outline united with the line of that width along its contours.
+fn emboldened(outline: BezPath, width: f64) -> BezPath {
+    let line = vello_cpu::kurbo::stroke(&outline, &Stroke::new(width), &StrokeOpts::default(), 0.01);
+    match linesweeper::binary_op(&outline, &line, linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Union) {
+        Ok(union) => union.contours().fold(BezPath::new(), |mut path, contour| {
+            path.extend(contour.path.iter());
+            path
+        }),
+        Err(_) => outline,
+    }
+}
+
+/// Draws a glyph's outline into a path, placed by its transform.
+struct Pen<'a>(&'a mut BezPath, Affine);
+
+impl skrifa::outline::OutlinePen for Pen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(self.1 * Point::new(f64::from(x), f64::from(y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(self.1 * Point::new(f64::from(x), f64::from(y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let point = |x: f32, y: f32| self.1 * Point::new(f64::from(x), f64::from(y));
+        self.0.quad_to(point(cx0, cy0), point(x, y));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let point = |x: f32, y: f32| self.1 * Point::new(f64::from(x), f64::from(y));
+        self.0.curve_to(point(cx0, cy0), point(cx1, cy1), point(x, y));
+    }
+
+    fn close(&mut self) {
+        self.0.close_path();
+    }
 }
 
 /// The CSS `font`, its families those of the fonts the script named them for, when it did.
@@ -898,17 +1091,20 @@ pub(crate) fn font_of<H>(call: &mut dyn Call<H>, css: &str) -> Result<Font, Erro
     Ok(font)
 }
 
-/// `addFont(bytes)`: adds the font file or collection to VectorCraft's font database, and gives
-/// back its families; none when it isn't one.
+/// `addFont(bytes)`: adds the font file or collection to the canvases' fonts, and for the host to
+/// take, and gives back its families; none when it isn't one.
 fn add_font<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let Some(Value::Js(data)) = args.first() else {
         return Err(Error::Type("addFont: no bytes".into()));
     };
     let bytes = call.bytes(data)?;
-    let families = vectorcraft_text::font_families(&bytes);
-    if !families.is_empty() {
-        vectorcraft_text::FontDb::global().add_font(bytes);
-    }
+    let families = with_canvases(call, |canvases| {
+        let families = canvases.fonts.add(Blob::from(bytes.clone()));
+        if !families.is_empty() {
+            canvases.fonts.added.push(bytes);
+        }
+        families
+    })?;
     let array = crate::global_class(call, "Array")?;
     let families: Vec<Value<H>> = families.into_iter().map(Value::String).collect();
     crate::method(call, &array, "of", &families)
@@ -949,36 +1145,39 @@ fn set_font_face<H: Clone>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Val
 
 /// The outlines of `text` in `style`, the start of its baseline at the origin, and its
 /// measurements: what `fillText` draws.
-pub(crate) fn outline(text: &str, style: &TextStyle) -> (craft_geom::BezPath, Measured) {
-    let laid = layout(&canvas_text(text), style);
-    let measured = measure_layout(&laid, &style.font);
-    let start = laid.glyphs.first().map_or(0.0, |g| g.origin.x);
-    let baseline = laid.lines.first().map_or(0.0, |l| l.baseline);
-    let mut outline = craft_geom::BezPath::new();
-    for glyph in &laid.glyphs {
-        outline.extend(glyph.outline.iter());
-    }
-    (craft_geom::Affine::translate((-start, -baseline)) * outline, measured)
+pub(crate) fn outline<H>(call: &mut dyn Call<H>, text: &str, style: &TextStyle) -> Result<(BezPath, Measured), Error> {
+    with_canvases(call, |canvases| {
+        let (glyphs, first) = layout(&mut canvases.fonts, &canvas_text(text), style);
+        let mut outline = BezPath::new();
+        for glyph in &glyphs {
+            outline.extend(glyph.outline.iter());
+        }
+        (outline, measure_layout(&glyphs, first.as_ref(), &style.font))
+    })
 }
 
-fn measure_layout(layout: &vectorcraft_text::TextLayout, font: &Font) -> Measured {
-    use craft_geom::Shape as _;
-    let Some(line) = layout.lines.first() else {
-        return Measured::default();
-    };
+/// What `glyphs` measure, in the metrics of `first`, the first font of `font`'s families; without
+/// one, parley's for no font.
+fn measure_layout(glyphs: &[Placed], first: Option<&QueryFont>, font: &Font) -> Measured {
+    use skrifa::MetadataProvider as _;
+    use skrifa::raw::TableProvider as _;
     // An empty sum is -0:
-    let width = layout.glyphs.iter().map(|g| g.advance).sum::<f64>() + 0.0;
-    // The font's metrics, else the line's; its em box as tall as the font's size, in their ratio.
-    let face = vectorcraft_text::FontDb::global().resolve(&font.family(), font.style()).map(|(face, _)| face);
-    let scale = face.as_ref().map_or(1.0, |face| font.size / face.units_per_em());
-    let (ascent, descent) = face.as_ref().map_or((line.ascent, line.descent), |face| {
-        let (ascent, descent) = face.vertical_metrics();
-        (ascent * scale, descent * scale)
+    let width = glyphs.iter().map(|g| g.advance).sum::<f64>() + 0.0;
+    let face = first.and_then(|f| skrifa::FontRef::from_index(f.blob.data(), f.index).ok());
+    let (ascent, descent) = face.as_ref().map_or((font.size * 0.8, font.size * 0.2), |face| {
+        let metrics = face.metrics(skrifa::instance::Size::new(font.size as f32), skrifa::instance::LocationRef::default());
+        (f64::from(metrics.ascent), f64::from(metrics.descent.abs()))
     });
+    // The em box as tall as the font's size, in the ratio of its ascent and descent.
     let em_ascent = if ascent + descent > 0.0 { font.size * ascent / (ascent + descent) } else { font.size * 0.8 };
     // The BASE table's baselines, else the hanging one at 80% of the ascent, as browsers have
     // it, and the ideographic one at the descent.
-    let baseline = |tag| face.as_ref().and_then(|face| face.baseline(tag)).map(|height| height * scale);
+    let baselines = face.as_ref().and_then(|face| Some((face.head().ok()?.units_per_em(), face.base().ok()?.horiz_axis()?.ok()?)));
+    let baseline = |tag: &[u8; 4]| {
+        let (units, axis) = baselines.as_ref()?;
+        let height = base_value(axis, tag)?;
+        Some(height * font.size / f64::from(*units))
+    };
     let mut measured = Measured {
         width,
         ascent,
@@ -990,15 +1189,33 @@ fn measure_layout(layout: &vectorcraft_text::TextLayout, font: &Font) -> Measure
         ..Default::default()
     };
     // Ink: the outlines' bounds, around the start of the baseline (y grows downwards).
-    let ink = layout.glyphs.iter().filter(|g| !g.outline.elements().is_empty()).map(|g| g.outline.bounding_box()).reduce(|a, b| a.union(b));
-    let start = layout.glyphs.first().map_or(0.0, |g| g.origin.x);
-    if let Some(ink) = ink {
-        measured.ink_left = start - ink.x0;
-        measured.ink_right = ink.x1 - start;
-        measured.ink_ascent = line.baseline - ink.y0;
-        measured.ink_descent = ink.y1 - line.baseline;
+    if let Some(ink) = ink(glyphs.iter()) {
+        measured.ink_left = -ink.x0;
+        measured.ink_right = ink.x1;
+        measured.ink_ascent = -ink.y0;
+        measured.ink_descent = ink.y1;
     }
     measured
+}
+
+/// The bounds of the outlines of `glyphs`, none when they have none.
+fn ink<'a>(glyphs: impl Iterator<Item = &'a Placed>) -> Option<Rect> {
+    glyphs.filter(|g| !g.outline.elements().is_empty()).map(|g| g.outline.bounding_box()).reduce(|a, b| a.union(b))
+}
+
+/// The height of the baseline `tag` on the BASE table's horizontal `axis`, in font units: of the
+/// table's Han or kana script, else of its first.
+fn base_value(axis: &skrifa::raw::tables::base::Axis<'_>, tag: &[u8; 4]) -> Option<f64> {
+    let tags = axis.base_tag_list()?.ok()?;
+    let at = tags.baseline_tags().iter().position(|t| t.get() == skrifa::raw::types::Tag::new(tag))?;
+    let list = axis.base_script_list().ok()?;
+    let records = list.base_script_records();
+    let record = [b"hani", b"kana"]
+        .into_iter()
+        .find_map(|t| records.iter().find(|r| r.base_script_tag() == skrifa::raw::types::Tag::new(t)))
+        .or_else(|| records.first())?;
+    let values = record.base_script(list.offset_data()).ok()?.base_values()?.ok()?;
+    values.base_coords().get(at).ok().map(|coord| f64::from(coord.coordinate()))
 }
 
 #[cfg(test)]

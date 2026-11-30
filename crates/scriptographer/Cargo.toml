@@ -34,5 +34,6 @@ serde_json = { workspace = true }
 [dev-dependencies]
 vectorcraft-engine = { workspace = true }
 wat = { workspace = true }
-# The tests lay out text in the bundled fonts (the workspace leaves turning them on to the engine).
-vectorcraft-text = { workspace = true, features = ["bundled-fonts"] }
+# The tests lay out text in the bundled fonts (the workspace leaves turning them on to the engine),
+# and add fonts built in code (`vectorcraft_text::test_fonts`).
+vectorcraft-text = { workspace = true, features = ["bundled-fonts", "test-fonts"] }

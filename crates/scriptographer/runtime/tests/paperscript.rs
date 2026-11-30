@@ -1316,8 +1316,16 @@ fn scripts_have_urls<E: Engine>() {
     );
 }
 
+/// A font of the repository's, as a host adds the fonts it has that aren't installed.
+fn add_font<E: Engine>(runtime: &mut Runtime<E>, file: &str) {
+    let bytes = std::fs::read(format!("{}/../../../assets/fonts/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(runtime.add_font(std::sync::Arc::new(bytes)), "{file} is a font");
+}
+
 fn scripts_measure_text<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "SourceSans3-Regular.ttf");
+    add_font(&mut runtime, "SourceSans3-Bold.ttf");
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     runtime
         .execute(
@@ -1489,6 +1497,7 @@ fn long_canvas_paths_build_quickly<E: Engine>() {
 
 fn canvases_draw<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "SourceSans3-Regular.ttf");
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     runtime
         .execute(
@@ -2581,6 +2590,146 @@ fn font_faces_give_canvases_fonts_by_the_scripts_names<E: Engine>() {
     );
 }
 
+/// A font a script adds is the host's to take, once, as VectorCraft adds it to its font database;
+/// what isn't a font is not.
+fn fonts_scripts_add_are_the_hosts_to_take<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/fonts/SourceSerif4-Regular.ttf");
+    runtime
+        .execute(
+            &scope,
+            &format!(
+                "fonts.add(await new FontFace('Serif', await new LocalFile({font:?}).arrayBuffer()).load())\n\
+                 await new FontFace('Nothing', new Uint8Array([1, 2, 3])).load().catch(e => console.log(e.name))"
+            ),
+        )
+        .unwrap();
+    run_until_done(&mut runtime);
+    assert_eq!(runtime.take_output(), ["SyntaxError"]);
+    let added = runtime.take_added_fonts();
+    assert_eq!(added.len(), 1, "the font, not the bytes that are none");
+    assert!(added[0] == std::fs::read(font).unwrap());
+    assert!(runtime.take_added_fonts().is_empty(), "taken once");
+}
+
+/// A font the host adds is one the canvases set text in, by its family.
+fn fonts_the_host_adds_are_the_canvases<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             globalThis.width = font => { ctx.font = font; return ctx.measureText('Hello World').width }",
+        )
+        .unwrap();
+    let found = "console.log(width('20px \"Source Serif 4\"') !== width('20px \"No Such Font\"'))";
+    runtime.execute(&scope, found).unwrap();
+    add_font(&mut runtime, "SourceSerif4-Regular.ttf");
+    runtime.execute(&scope, found).unwrap();
+    assert_eq!(runtime.take_output(), ["false", "true"], "the fallback's until added");
+}
+
+/// The host's fallback family is the family of text in no family the canvases find, before
+/// `sans-serif`.
+fn text_in_no_family_found_is_in_the_hosts_fallback<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "SourceSerif4-Regular.ttf");
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             globalThis.width = font => { ctx.font = font; return ctx.measureText('Hello World').width }",
+        )
+        .unwrap();
+    let fallen = "console.log(width('20px \"No Such Font\"') === width('20px \"Source Serif 4\"'))";
+    runtime.execute(&scope, fallen).unwrap();
+    runtime.set_fallback_family("Source Serif 4");
+    runtime.execute(&scope, fallen).unwrap();
+    assert_eq!(runtime.take_output(), ["false", "true"], "sans-serif, then the host's family");
+}
+
+/// Small caps a font has no glyphs for are its capitals, smaller: narrower than capitals, and not
+/// lowercase.
+fn small_caps_a_font_lacks_are_smaller_capitals<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    // Inter has no `smcp`.
+    add_font(&mut runtime, "Inter-Regular.ttf");
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             const width = (font, text) => { ctx.font = font; return ctx.measureText(text).width }\n\
+             const small = width('small-caps 20px Inter', 'hello')\n\
+             console.log(small !== width('20px Inter', 'hello'), small < width('20px Inter', 'HELLO'))\n\
+             ctx.fontVariantCaps = 'all-small-caps'\n\
+             console.log(width('20px Inter', 'HELLO') === small)",
+        )
+        .unwrap();
+    assert_eq!(runtime.take_output(), ["true true", "true"], "all small caps make capitals small too");
+}
+
+/// A bold that a font has no face for is its regular face with wider strokes: more ink, the same
+/// advance.
+fn bold_a_font_lacks_has_wider_strokes<E: Engine>() {
+    let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "Inter-Regular.ttf");
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             const measure = font => { ctx.font = font; return ctx.measureText('l') }\n\
+             const [regular, bold] = [measure('40px Inter'), measure('bold 40px Inter')]\n\
+             const ink = m => m.actualBoundingBoxLeft + m.actualBoundingBoxRight\n\
+             console.log(ink(bold) > ink(regular), bold.width === regular.width)",
+        )
+        .unwrap();
+    assert_eq!(runtime.take_output(), ["true true"]);
+}
+
+/// A worker's canvases have the fonts and the fallback family the host gave its parent's, and the
+/// fonts it adds are the host's to take, through its parent.
+fn workers_share_the_hosts_fonts<E: Engine>(name: &str) {
+    let folder = std::env::temp_dir().join(format!("scriptographer-worker-fonts-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/fonts/Inter-Regular.ttf");
+    std::fs::write(
+        folder.join("measure.js"),
+        format!(
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             const width = font => {{ ctx.font = font; return ctx.measureText('Hello World').width }}\n\
+             new LocalFile({font:?}).arrayBuffer().then(bytes => new FontFace('Mine', bytes).load()).then(() => {{\n\
+                 postMessage({{ serif: width('20px \"Source Serif 4\"'), fallback: width('20px \"No Such Font\"') }})\n\
+                 close()\n\
+             }})"
+        ),
+    )
+    .unwrap();
+    let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "SourceSerif4-Regular.ttf");
+    runtime.set_fallback_family("Source Serif 4");
+    runtime.set_script(&Setup { file: Some(folder.join("script.js").to_string_lossy().into_owned()), ..Setup::default() }).unwrap();
+    let scope = runtime.create_scope(800.0, 600.0).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "const ctx = new OffscreenCanvas(1, 1).getContext('2d')\n\
+             ctx.font = '20px \"Source Serif 4\"'\n\
+             const serif = ctx.measureText('Hello World').width\n\
+             new Worker('measure.js').onmessage = event => console.log(event.data.serif === serif, event.data.fallback === serif)",
+        )
+        .unwrap();
+    run_until_done(&mut runtime);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(runtime.take_output(), ["true true"], "the host's font, and its fallback");
+    assert_eq!(runtime.take_added_fonts().len(), 1, "the worker's font");
+}
+
 /// `fonts.check()` and `load()` read the families of a CSS `font` as canvases do, names of several
 /// words too, and an invalid one is a `SyntaxError`.
 fn font_sets_match_the_families_of_a_font<E: Engine>() {
@@ -2708,6 +2857,7 @@ fn canvases_encode_transfer_and_stay_opaque<E: Engine>() {
 
 fn text_metrics_give_clusters_bounds_and_offsets<E: Engine>() {
     let mut runtime = Runtime::<E>::new().unwrap();
+    add_font(&mut runtime, "SourceSans3-Regular.ttf");
     let scope = runtime.create_scope(800.0, 600.0).unwrap();
     runtime
         .execute(
@@ -3194,6 +3344,36 @@ macro_rules! engine_tests {
             #[test]
             fn font_sets_match_the_families_of_a_font() {
                 super::font_sets_match_the_families_of_a_font::<$engine>();
+            }
+
+            #[test]
+            fn fonts_scripts_add_are_the_hosts_to_take() {
+                super::fonts_scripts_add_are_the_hosts_to_take::<$engine>();
+            }
+
+            #[test]
+            fn fonts_the_host_adds_are_the_canvases() {
+                super::fonts_the_host_adds_are_the_canvases::<$engine>();
+            }
+
+            #[test]
+            fn text_in_no_family_found_is_in_the_hosts_fallback() {
+                super::text_in_no_family_found_is_in_the_hosts_fallback::<$engine>();
+            }
+
+            #[test]
+            fn small_caps_a_font_lacks_are_smaller_capitals() {
+                super::small_caps_a_font_lacks_are_smaller_capitals::<$engine>();
+            }
+
+            #[test]
+            fn bold_a_font_lacks_has_wider_strokes() {
+                super::bold_a_font_lacks_has_wider_strokes::<$engine>();
+            }
+
+            #[test]
+            fn workers_share_the_hosts_fonts() {
+                super::workers_share_the_hosts_fonts::<$engine>(stringify!($module));
             }
 
             #[test]
