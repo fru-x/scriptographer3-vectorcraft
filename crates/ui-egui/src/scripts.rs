@@ -84,8 +84,9 @@ pub struct Scripts {
     active: Option<u64>,
     /// Its view on the canvas as of the last frame, which the scripts' draw handlers draw for.
     view: Option<View>,
-    /// The scripts folders whose `__init__` scripts ran.
-    initialized: Option<Vec<ScriptFolder>>,
+    /// The paths of the shown scripts folders whose `__init__` scripts ran, sorted: a folder's name
+    /// or place is no reason to run them again.
+    initialized: Option<Vec<String>>,
     /// The tool script the Scriptographer Tool button stands for: the last one run, until it fails.
     tool: Option<ToolScript>,
     /// Whether the Scriptographer Tool is the active tool: the canvas then sends its pointer events to
@@ -709,11 +710,13 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
         }
         notify(app, if focused { "onAppActivate" } else { "onAppDeactivate" });
     }
-    // The folders' `__init__` scripts run once a document is open, and again when the folders
-    // change, as in Scriptographer.
-    if app.session.active().is_some() && app.scripts.initialized.as_ref() != Some(&app.ui.scriptographer_folders) {
+    // The folders' `__init__` scripts run once a document is open, and again when the folders that
+    // show change, as in Scriptographer: renaming one, or moving it in the list, runs nothing.
+    let mut listed: Vec<String> = app.ui.scriptographer_folders.iter().filter(|f| f.visible).map(|f| f.path.clone()).collect();
+    listed.sort_unstable();
+    if app.session.active().is_some() && app.scripts.initialized.as_ref() != Some(&listed) {
         let folders = app.ui.scriptographer_folders.clone();
-        app.scripts.initialized = Some(folders.clone());
+        app.scripts.initialized = Some(listed);
         let mut count = 0;
         for path in folders.iter().filter(|f| f.visible).flat_map(|f| init_scripts(Path::new(&f.path), 0, &mut count)) {
             // A failing script says so in the log.
