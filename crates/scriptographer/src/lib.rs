@@ -14,7 +14,7 @@ mod text;
 pub mod worker;
 mod writeback;
 
-pub use binding::{Documents, Patch};
+pub use binding::{Documents, Patch, Selected};
 pub use script_effects::Effects;
 pub use scriptographer_runtime::*;
 

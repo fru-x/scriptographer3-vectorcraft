@@ -9855,7 +9855,7 @@ ${value}\r
   Object.assign(natives, { drawOverlay });
   setupKeys();
   Object.assign(natives, { dispatchKey, hasKeyListeners });
-  Object.assign(natives, { getSelectedKeys });
+  Object.assign(natives, { getSelectedKeys, getSelectedSegments });
   Object.assign(natives, {
     executeScript,
     callHandler,
@@ -9870,4 +9870,21 @@ ${value}\r
     );
   }
   __name(getSelectedKeys, "getSelectedKeys");
+  function getSelectedSegments(project) {
+    const selected = /* @__PURE__ */ new Map();
+    for (const item of project.selectedItems) {
+      if (item.className !== "Path") continue;
+      const { parent } = item;
+      const compound = parent?.className === "CompoundPath" ? parent : null;
+      const key = compound ? compound.key : item.key;
+      if (!Number.isFinite(key)) continue;
+      const subpath = compound ? item.index : 0;
+      const segments = item.segments.filter((segment) => segment.selected).map((segment) => [subpath, segment.index]);
+      if (segments.length > 0) {
+        selected.set(key, [...selected.get(key) ?? [], ...segments]);
+      }
+    }
+    return JSON.stringify([...selected]);
+  }
+  __name(getSelectedSegments, "getSelectedSegments");
 })();

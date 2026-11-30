@@ -7,15 +7,14 @@
 //! `document.patch` params, which the app applies and answers with [`Request::Applied`] before
 //! anything else. On the web there are no threads: the worker runs each request as it is sent.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value as Json;
-use vectorcraft_doc::{Document, NodeId, Selection};
+use vectorcraft_doc::{Document, Selection};
 
 use crate::overlay::{Overlay, View};
-use crate::{Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Setup};
+use crate::{Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Selected, Setup};
 
 /// What the app asks a worker to do.
 pub enum Request {
@@ -82,7 +81,7 @@ pub enum Reply {
     /// after. `effects` when it's what the script's effects drew of objects whose input changed,
     /// which belongs to the newest undo step, the edit that changed it
     /// ([`crate::Effects::effect_outputs`]).
-    Changes { uid: u64, patch: Option<Json>, base: Arc<Document>, before: BTreeSet<NodeId>, selected: BTreeSet<NodeId>, effects: bool },
+    Changes { uid: u64, patch: Option<Json>, base: Arc<Document>, before: Selected, selected: Selected, effects: bool },
     /// The script's answer to a [`Work::Key`] or [`Work::DocumentKey`], before its `Done`: whether
     /// a handler or listener prevented the key's default (`false` when one threw).
     Key { prevented: bool },
@@ -176,7 +175,7 @@ impl<E: Engine> Script<E> {
             self.styles.retain(|(other, _)| *other != uid);
             self.styles.push((uid, style));
         }
-        let before = match self.runtime.selected_ids(&self.scope) {
+        let before = match self.runtime.selected(&self.scope) {
             Ok(before) => before,
             Err(e) => return vec![self.done(Some(e.to_string()))],
         };
@@ -229,9 +228,9 @@ impl<E: Engine> Script<E> {
 
     /// What the script changed in each document, the active one's (`uid`) first, with what it
     /// selected there since `before`.
-    fn changes(&mut self, uid: u64, before: BTreeSet<NodeId>) -> Result<Vec<Reply>, Error> {
+    fn changes(&mut self, uid: u64, before: Selected) -> Result<Vec<Reply>, Error> {
         let patches = self.runtime.take_patches()?;
-        let selected = self.runtime.selected_ids(&self.scope)?;
+        let selected = self.runtime.selected(&self.scope)?;
         let mut replies = Vec::with_capacity(patches.len() + 1);
         // A selection the script changed in a document it changed nothing else in:
         if selected != before && patches.first().is_none_or(|p| p.uid != uid) {
@@ -250,7 +249,7 @@ impl<E: Engine> Script<E> {
 
     /// What the script's effects drew of the objects whose input changed in the document `uid`, if
     /// anything.
-    fn effect_changes(&mut self, uid: u64, selected: BTreeSet<NodeId>) -> Result<Option<Reply>, Error> {
+    fn effect_changes(&mut self, uid: u64, selected: Selected) -> Result<Option<Reply>, Error> {
         let Some(patch) = self.runtime.effect_outputs(&self.scope)? else {
             return Ok(None);
         };

@@ -399,7 +399,14 @@ fn selection_goes_both_ways<E: Engine>() {
     runtime.execute(&scope, "console.log(project.selectedItems.length, project.selectedItems[0].key)").unwrap();
     assert_eq!(runtime.take_output(), [format!("1 {}", a.0)]);
     runtime.execute(&scope, "var layer = project.activeLayer\nlayer.firstChild.selected = false\nlayer.lastChild.selected = true").unwrap();
-    assert_eq!(runtime.selected_ids(&scope).unwrap().into_iter().collect::<Vec<_>>(), [b]);
+    let selected = runtime.selected(&scope).unwrap();
+    assert_eq!((selected.objects.into_iter().collect::<Vec<_>>(), selected.anchors.len()), (vec![b], 0), "b selected whole");
+    // Selected segments come back as the path's selected anchors, all of them for a path selected fully:
+    runtime.execute(&scope, "project.activeLayer.lastChild.selected = false\nproject.activeLayer.lastChild.segments[1].selected = true").unwrap();
+    let anchors = |runtime: &mut Runtime<E>| runtime.selected(&scope).unwrap().anchors.get(&b).cloned().unwrap_or_default();
+    assert_eq!(anchors(&mut runtime).into_iter().collect::<Vec<_>>(), [(0, 1)]);
+    runtime.execute(&scope, "project.activeLayer.lastChild.fullySelected = true").unwrap();
+    assert_eq!(anchors(&mut runtime).len(), 4);
 }
 
 /// What the user selects in the app reaches a script that runs, where nothing else changed.
