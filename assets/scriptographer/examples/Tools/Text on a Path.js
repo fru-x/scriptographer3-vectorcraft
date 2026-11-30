@@ -12,7 +12,7 @@ text.words.forEach(function(word, i) {
 });
 
 // More text, around a circle:
-var circle = new PathText(new Path.Circle({
+var circle = new PathText(Path.circle({
 	center: [360, 420],
 	radius: 90
 }));
