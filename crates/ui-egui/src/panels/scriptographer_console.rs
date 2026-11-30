@@ -24,6 +24,9 @@ const DIVIDER: f32 = 13.0;
 
 pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    // The room the panel has before the field takes its own: the field's height must not count
+    // against how high the divider can raise it.
+    let room = ui.available_height();
     // A multi-line field, as Scriptographer's: Return goes to a new line as usual, and runs the line
     // it ends. The text stays, to run lines again.
     let mut input: String = pstate(ui.ctx(), INPUT);
@@ -55,7 +58,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         }
     }
     set_pstate(ui.ctx(), INPUT, input);
-    let most = most_lines(ui.available_height(), line_height);
+    let most = most_lines(room, line_height);
     resize_handle(ui, &mut lines, line_height, most);
     set_pstate(ui.ctx(), INPUT_LINES, Some(lines));
     // Laid out from the bottom: the bar stays at the bottom, the log takes the height above it.
@@ -203,4 +206,24 @@ fn the_field_leaves_the_log_its_lines() {
     let most = most_lines(available, line_height);
     let log = available - most as f32 * line_height - DIVIDER - super::scriptographer::BAR;
     assert!(log >= LOG_LINES * line_height, "the log keeps its lines: {log}");
+}
+
+/// The field's own height doesn't count against how high the divider can raise it: a field as tall
+/// as the panel is still set back to the room the log leaves, not to one line.
+#[cfg(test)]
+#[test]
+fn a_tall_field_leaves_the_divider_its_room() {
+    let mut app = crate::VectorcraftApp::new(vectorcraft_engine::Session::new(), Default::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let frame = |app: &mut crate::VectorcraftApp| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| show(app, ui));
+        out.textures_delta.clear();
+    };
+    // A field asking for the whole panel: the divider brings it back to what the log leaves.
+    set_pstate(&ctx, INPUT_LINES, Some(1000usize));
+    frame(&mut app);
+    let most = pstate::<Option<usize>>(&ctx, INPUT_LINES).unwrap_or_default();
+    assert!(most > 2, "a 400 pt panel leaves the field more than the two lines it starts with, found {most}");
 }
