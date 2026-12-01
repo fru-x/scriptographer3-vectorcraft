@@ -2005,6 +2005,20 @@ fn new_scripts_go_elsewhere_than_the_examples() {
     assert!(mine.join("Sub").is_dir() && !examples.join("Tools").join("Sub").exists());
 }
 
+/// A new script named without an extension is a `.js` script, which the panel lists; a name for
+/// another kind of file is refused.
+#[test]
+fn a_new_script_named_without_an_extension_is_a_script() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("new-name");
+    let made = app.run("ui.scriptographerNewScript", json!({ "folder": folder.0.to_string_lossy(), "name": "shapes" })).unwrap();
+    let path = made.get("path").and_then(|p| p.as_str()).unwrap();
+    assert!(path.ends_with("shapes.js"), "{path}");
+    assert!(folder.0.join("shapes.js").is_file());
+    let refused = app.run("ui.scriptographerNewScript", json!({ "folder": folder.0.to_string_lossy(), "name": "notes.txt" }));
+    assert!(refused.is_err(), "a .txt is no script");
+}
+
 /// Every example runs without an error.
 #[test]
 fn the_examples_run() {

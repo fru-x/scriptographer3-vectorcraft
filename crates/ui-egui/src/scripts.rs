@@ -1732,16 +1732,26 @@ pub(crate) fn new_script(app: &mut VectorcraftApp, p: &Value) -> Result<Value, S
         None => {
             let name = free_name(&folder, tl!("Untitled"), ".js");
             let pick = FilePick { name, folder: Some(folder.to_string_lossy().into_owned()), filters: vec![FilePick::filter("Scripts", EXTS)] };
-            let path = PathBuf::from(crate::picks::save(app, &pick).ok_or("cancelled")?);
-            // The save dialog may have asked whether to replace a file: a new script never does.
-            if path.exists() {
-                return Err(format!("{} already exists", path.display()));
-            }
-            path
+            PathBuf::from(crate::picks::save(app, &pick).ok_or("cancelled")?)
         }
     };
+    let path = script_path(path)?;
+    // The save dialog may have asked whether to replace a file: a new script never does.
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))?;
     created(app, path)
+}
+
+/// `path` as a script the panel lists: a name without an extension gets `.js`, and another kind
+/// of file is no script name.
+fn script_path(path: PathBuf) -> Result<PathBuf, String> {
+    match path.extension() {
+        None => Ok(path.with_extension("js")),
+        Some(ext) if EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) => Ok(path),
+        Some(_) => Err(format!("{}: not a script name (.js or .pjs)", path.display())),
+    }
 }
 
 /// `p`'s `folder`, else the first scripts folder the panel shows; not one in a sealed folder (the
