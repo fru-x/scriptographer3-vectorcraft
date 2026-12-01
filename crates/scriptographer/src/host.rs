@@ -334,13 +334,7 @@ fn rough_bounds(node: &Node, symbols: &SymbolBoxes) -> Option<Rect> {
 pub fn item_json(node: &Node, selection: &Selection) -> Value {
     match &node.kind {
         NodeKind::Layer { .. } => json!(["Layer", attributes(node)]),
-        NodeKind::Group { clip, .. } => {
-            let mut props = attributes(node);
-            if *clip {
-                props.insert("clipped".into(), json!(true));
-            }
-            json!(["Group", props])
-        }
+        NodeKind::Group { .. } => json!(["Group", attributes(node)]),
         NodeKind::Path { path, .. } => {
             let mut props = attributes(node);
             style(node, &mut props);
@@ -462,6 +456,18 @@ pub(crate) fn tree_json(node: &Node) -> Option<Value> {
         }
         if !node.visible {
             props.insert("visible".into(), json!(false));
+        }
+        if node.locked {
+            props.insert("locked".into(), json!(true));
+        }
+        // What records flag elsewhere, a group clipping by its first path among them:
+        if let NodeKind::Path { clipping, guide, .. } = node.kind {
+            if clipping {
+                props.insert("clipMask".into(), json!(true));
+            }
+            if guide {
+                props.insert("guide".into(), json!(true));
+            }
         }
     }
     Some(json)
