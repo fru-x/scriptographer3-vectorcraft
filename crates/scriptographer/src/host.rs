@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use craft_geom::{Affine, PathData, Rect};
+use craft_geom::{Affine, FillRule, PathData, Rect};
 use serde_json::{Map, Value, json};
 use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, Paint};
 use vectorcraft_doc::{
@@ -75,7 +75,11 @@ impl Columns {
         let (kind, mut flags) = match &node.kind {
             NodeKind::Layer { .. } => (LAYER, 0),
             NodeKind::Group { .. } => (GROUP, 0),
-            NodeKind::Path { clipping, guide, .. } => (PATH, if *clipping { flags::CLIP_MASK } else { 0 } | if *guide { flags::GUIDE } else { 0 }),
+            NodeKind::Path { path, clipping, guide, .. } => (
+                // A path of several subpaths is a compound path to Paper.js, as its JSON says:
+                if path.subpaths.len() > 1 { COMPOUND_PATH } else { PATH },
+                if *clipping { flags::CLIP_MASK } else { 0 } | if *guide { flags::GUIDE } else { 0 },
+            ),
             NodeKind::Compound { .. } => (COMPOUND_PATH, 0),
             NodeKind::Text(t) => (
                 match t.kind {
@@ -509,6 +513,9 @@ fn attributes(node: &Node) -> Map<String, Value> {
 
 /// The topmost fill and stroke, as Paper.js's single fill and stroke, and their order.
 fn style(node: &Node, props: &mut Map<String, Value>) {
+    if let NodeKind::Path { rule: FillRule::EvenOdd, .. } | NodeKind::Compound { rule: FillRule::EvenOdd, .. } = node.kind {
+        props.insert("fillRule".into(), json!("evenodd"));
+    }
     let appearance = &node.appearance;
     // Gradients that fit the object fit the boxes the renderer gives them:
     let bounds = node.geometric_bounds().unwrap_or(Rect::ZERO);
