@@ -101,6 +101,33 @@ fn style_changes_keep_the_geometry<E: Engine>() {
     assert_eq!(anchors.to_vec()[1..], kept.to_vec()[1..], "the other points, their handles and kinds are exactly as they were");
 }
 
+/// Guides and clipping paths that scripts make, of paths there or new ones, are those of the
+/// document.
+fn writes_guides_and_clip_masks<E: Engine>() {
+    let (mut s, a, b) = document();
+    run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         layer.firstChild.guide = true\n\
+         layer.lastChild.clipMask = true\n\
+         new Group({ children: [new Path({ segments: [[0, 0], [50, 0], [50, 50]], closed: true, guide: true }), new Path([[0, 0], [20, 40]])], clipped: true })",
+    );
+    let is = |node: &Node| match node.kind {
+        NodeKind::Path { clipping, guide, .. } => (clipping, guide),
+        _ => panic!("not a path"),
+    };
+    assert_eq!((is(&node(&s, a)), is(&node(&s, b))), ((false, true), (true, false)));
+    let group = |s: &Session| s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    let clipped = |group: &Node| matches!(group.kind, NodeKind::Group { clip: true, .. });
+    let (new, children) = (group(&s), group(&s).children().unwrap().to_vec());
+    assert!(clipped(&new), "the new group clips");
+    assert_eq!((is(&children[0]), is(&children[1])), ((true, true), (false, false)));
+    run::<E>(&mut s, "project.activeLayer.lastChild.clipped = false");
+    let (old, children) = (group(&s), group(&s).children().unwrap().to_vec());
+    assert!(!clipped(&old), "nor does the group any longer");
+    assert_eq!(is(&children[0]), (false, true));
+}
+
 /// An item the document can't hold is left out, with a message, and the rest of the turn's changes
 /// go in; later turns go on without it.
 fn an_item_the_document_cant_hold_is_left_out<E: Engine>() {
@@ -955,6 +982,28 @@ fn writes_new_symbols<E: Engine>() {
             NodeKind::SymbolInstance { symbol: "Box 2".into(), xf: Affine::translate((200.0, 50.0)) },
         ]
     );
+}
+
+/// A symbol's clip group, guides and locked objects stay what they are as scripts read its art and change it.
+fn symbol_art_keeps_its_flags<E: Engine>() {
+    let (mut s, _, _) = document();
+    run::<E>(
+        &mut s,
+        "var art = new Group({ children: [Path.rectangle({ point: [0, 0], size: [10, 10], locked: true }), Path.circle({ center: [5, 5], radius: 8, guide: true })], clipped: true })\n\
+         new SymbolItem(new SymbolDefinition(art), [50, 50])",
+    );
+    let output = run::<E>(
+        &mut s,
+        "var art = project.symbolDefinitions[0].item\n\
+         console.log(art.clipped, art.lastChild.guide)\n\
+         art.lastChild.fillColor = 'red'",
+    );
+    assert_eq!(output, ["true true"]);
+    let art = s.active().unwrap().doc.symbols[0].art.clone();
+    let NodeKind::Group { clip, children } = &art.kind else { panic!("a group") };
+    assert!(*clip, "it still clips");
+    assert!(matches!(children[1].kind, NodeKind::Path { guide: true, .. }), "a guide still");
+    assert!(children[0].locked, "locked still");
 }
 
 /// `project.symbolDefinitions` and `project.patternDefinitions` list the document's definitions,
@@ -1819,6 +1868,11 @@ macro_rules! engine_tests {
             }
 
             #[test]
+            fn symbol_art_keeps_its_flags() {
+                super::symbol_art_keeps_its_flags::<$engine>();
+            }
+
+            #[test]
             fn writes_new_symbols() {
                 super::writes_new_symbols::<$engine>();
             }
@@ -1896,6 +1950,11 @@ macro_rules! engine_tests {
             #[test]
             fn style_changes_keep_the_geometry() {
                 super::style_changes_keep_the_geometry::<$engine>();
+            }
+
+            #[test]
+            fn writes_guides_and_clip_masks() {
+                super::writes_guides_and_clip_masks::<$engine>();
             }
 
             #[test]

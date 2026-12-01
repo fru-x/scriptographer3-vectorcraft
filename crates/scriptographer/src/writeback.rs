@@ -386,10 +386,16 @@ fn container_node<H: Clone>(call: &mut dyn Call<H>, item: &H, images: &mut Vec<I
         json = export(call, &path)?;
     }
     let container = matches!(json.get(0).and_then(Json::as_str), Some("Group" | "Layer"));
+    let mut clipped = false;
     if container && let Some(props) = json.get_mut(1).and_then(Json::as_object_mut) {
+        clipped = is_clipped(props);
         props.remove("children");
     }
-    Ok((container, new_node(&json)?))
+    let mut node = new_node(&json)?;
+    if let NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } = &mut node.kind {
+        *clip = clipped;
+    }
+    Ok((container, node))
 }
 
 /// Gives `image` the raster's pixels, embedded, as a PNG of its size, which it returns.
@@ -655,6 +661,14 @@ fn replaced<H: Clone>(
     };
     node.visible = matches!(call.get(&change.item, "visible")?, Value::Bool(true));
     node.locked = matches!(call.get(&change.item, "locked")?, Value::Bool(true));
+    match &mut node.kind {
+        NodeKind::Path { clipping, guide, .. } => {
+            *clipping = matches!(call.get(&change.item, "clipMask")?, Value::Bool(true));
+            *guide = matches!(call.get(&change.item, "guide")?, Value::Bool(true));
+        }
+        NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = matches!(call.get(&change.item, "clipped")?, Value::Bool(true)),
+        _ => {}
+    }
     // A change of what the document doesn't keep, such as a path's stroke profile, changes nothing:
     if node == *original {
         return Ok(None);
@@ -1161,13 +1175,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
             let (symbol, xf) = instance(props).ok_or_else(|| Error::Script("a symbol item's definition isn't the document's".into()))?;
             Node::new(id, NodeKind::SymbolInstance { symbol, xf })
         }
-        "Group" => {
-            let mut node = Node::group(id, children()?);
-            if let NodeKind::Group { clip, .. } = &mut node.kind {
-                *clip = props.get("clipped").and_then(Json::as_bool).unwrap_or(false);
-            }
-            node
-        }
+        "Group" => Node::group(id, children()?),
         "Layer" => {
             let mut node = Node::layer(id, props.get("name").and_then(Json::as_str).unwrap_or("Layer"), LayerColor::Preset(0));
             if let Some(children_list) = node.children_mut() {
@@ -1181,5 +1189,20 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
     node.name = props.get("name").and_then(Json::as_str).map(str::to_owned).or(node.name);
     node.visible = props.get("visible").and_then(Json::as_bool).unwrap_or(true);
     node.locked = props.get("locked").and_then(Json::as_bool).unwrap_or(false);
+    match &mut node.kind {
+        NodeKind::Path { clipping, guide, .. } => {
+            *clipping = props.get("clipMask").and_then(Json::as_bool).unwrap_or(false);
+            *guide = props.get("guide").and_then(Json::as_bool).unwrap_or(false);
+        }
+        NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = is_clipped(props),
+        _ => {}
+    }
     Ok(node)
+}
+
+/// Whether a group's or layer's JSON clips: Paper.js leaves `clipped` out, as its first child's
+/// `clipMask` says it.
+fn is_clipped(props: &Map<String, Json>) -> bool {
+    let first = props.get("children").and_then(Json::as_array).and_then(|children| children.first());
+    first.and_then(|child| child.get(1)?.get("clipMask")?.as_bool()).unwrap_or(false)
 }
