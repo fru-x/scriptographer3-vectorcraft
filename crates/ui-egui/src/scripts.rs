@@ -433,7 +433,10 @@ pub fn is_tool(source: &str) -> bool {
         "onKeyUp",
     ];
     let code = without_comments_and_strings(source);
-    code.contains("tool.") || HANDLERS.iter().any(|h| defines(&code, h))
+    // `tool.` is the script's Tool; `mytool.` or `$tool.` are other names.
+    let uses_tool =
+        code.match_indices("tool.").any(|(i, _)| !code[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$'));
+    uses_tool || HANDLERS.iter().any(|h| defines(&code, h))
 }
 
 /// `source` without its comments, string and template literals: a handler's name in them doesn't

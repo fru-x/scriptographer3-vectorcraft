@@ -2053,6 +2053,14 @@ fn a_mention_in_a_comment_does_not_make_a_script_a_tool() {
     assert!(crate::scripts::is_tool("tool.minDistance = 5;"));
 }
 
+/// A name that only ends in `tool` is another name, not the script's Tool.
+#[test]
+fn another_name_ending_in_tool_does_not_make_a_script_a_tool() {
+    assert!(!crate::scripts::is_tool("var mytool = {}; mytool.minDistance = 5;"));
+    assert!(!crate::scripts::is_tool("var $tool = {}; $tool.activate();"));
+    assert!(crate::scripts::is_tool("tool.minDistance = 5;"));
+}
+
 /// A regular expression that holds a quote ends at the line's end, not at the next quote in the
 /// file: the handler after it still makes the script a tool.
 #[test]
