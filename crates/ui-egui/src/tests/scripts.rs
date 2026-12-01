@@ -977,6 +977,22 @@ fn only_a_script_named_init_runs_by_itself() {
     assert!(log.contains(&"ready") && !log.contains(&"helper"), "{log:?}");
 }
 
+/// A folder the panel hides, with a `.` or a `__`, holds no init scripts: nothing runs from what
+/// the panel can't show.
+#[test]
+fn hidden_folders_hold_no_init_scripts() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-hidden");
+    std::fs::create_dir_all(folder.0.join("__lib")).unwrap();
+    std::fs::write(folder.0.join("__lib").join("__init__.js"), "console.log('hidden')").unwrap();
+    std::fs::create_dir_all(folder.0.join("Tools")).unwrap();
+    std::fs::write(folder.0.join("Tools").join("__init__.js"), "console.log('shown')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"shown") && !log.contains(&"hidden"), "{log:?}");
+}
+
 /// Renaming a scripts folder in Script Folders is no reason to run its `__init__` scripts again;
 /// a folder added is.
 #[test]
