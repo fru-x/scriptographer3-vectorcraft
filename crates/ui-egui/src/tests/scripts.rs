@@ -963,6 +963,20 @@ fn init_scripts_run_by_themselves() {
     assert_eq!(names, ["Tools", "a.js"], "and the Tools folder shows no __init__");
 }
 
+/// A script runs by itself only when it is named `__init__`: `__init__helpers.js`, which the panel
+/// hides, is no init script.
+#[test]
+fn only_a_script_named_init_runs_by_itself() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-exact");
+    std::fs::write(folder.0.join("__init__helpers.js"), "console.log('helper')").unwrap();
+    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"ready") && !log.contains(&"helper"), "{log:?}");
+}
+
 /// Renaming a scripts folder in Script Folders is no reason to run its `__init__` scripts again;
 /// a folder added is.
 #[test]

@@ -408,7 +408,9 @@ fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> 
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if path.is_dir() && !name.starts_with('.') && depth < MAX_DEPTH {
             found.extend(init_scripts(&path, depth + 1, count));
-        } else if name.starts_with("__init__") && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) {
+        } else if path.file_stem().is_some_and(|stem| stem == "__init__")
+            && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        {
             found.push(path);
         }
     }
