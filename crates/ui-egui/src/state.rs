@@ -442,6 +442,26 @@ impl ScriptFolder {
     pub fn new(name: impl Into<String>, path: impl Into<String>) -> Self {
         Self { name: name.into(), path: path.into(), visible: true, sealed: false }
     }
+    /// Adds the folder at `path`, named `name`, unless a folder at that path is already in
+    /// `folders`: a folder listed twice lists its scripts twice and runs its `__init__` scripts
+    /// twice. `true` when it was added.
+    pub fn add(folders: &mut Vec<Self>, name: impl Into<String>, path: impl Into<String>) -> bool {
+        let path = path.into();
+        if folders.iter().any(|f| Self::same_path(&f.path, &path)) {
+            return false;
+        }
+        folders.push(Self::new(name, path));
+        true
+    }
+
+    /// Whether two paths name the same folder: `/a/b` and `/a/b/` do.
+    pub fn same_path(a: &str, b: &str) -> bool {
+        fn trimmed(path: &str) -> &str {
+            let t = path.trim_end_matches(['/', '\\']);
+            if t.is_empty() { path } else { t }
+        }
+        trimmed(a) == trimmed(b)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1285,6 +1305,15 @@ impl UiState {
     /// Clear transient state after loading saved preferences.
     pub fn sanitized(mut self) -> Self {
         self.dialog = None;
+        // A scripts folder listed twice would list its scripts twice and run its `__init__`
+        // scripts twice: the list keeps each folder once, under its first name.
+        let mut listed: Vec<ScriptFolder> = Vec::new();
+        for folder in std::mem::take(&mut self.scriptographer_folders) {
+            if !listed.iter().any(|f| ScriptFolder::same_path(&f.path, &folder.path)) {
+                listed.push(folder);
+            }
+        }
+        self.scriptographer_folders = listed;
         self.flyout = None;
         self.tools_drawer = false;
         self.drawer_toolbar = None;

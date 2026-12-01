@@ -897,6 +897,22 @@ fn script_folders_dialog_keeps_the_list() {
     assert!(app.prefs_changed);
 }
 
+/// A scripts folder saved twice, even written two ways, is one folder: its `__init__` scripts run
+/// once.
+#[test]
+fn a_scripts_folder_listed_twice_runs_its_init_scripts_once() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("once");
+    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    let mut second = folder.script_folder("B");
+    second.path.push('/');
+    app.ui.scriptographer_folders = vec![folder.script_folder("A"), second];
+    app.ui = std::mem::take(&mut app.ui).sanitized();
+    assert_eq!(app.ui.scriptographer_folders.len(), 1, "one folder, its first name");
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    assert_eq!(app.scripts.log().iter().filter(|l| l.text == "ready").count(), 1, "one __init__");
+}
+
 /// New items a script makes take the style new art takes in the app, as in Scriptographer.
 #[test]
 fn new_items_take_the_apps_paint() {

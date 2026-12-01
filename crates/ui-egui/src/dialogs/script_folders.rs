@@ -29,7 +29,13 @@ pub(super) const SPEC: DialogSpec = DialogSpec {
         false
     },
     confirm: |app, d| {
-        app.ui.scriptographer_folders = folders(d).into_iter().filter(|f| !f.path.is_empty()).collect();
+        let mut listed: Vec<ScriptFolder> = Vec::new();
+        for folder in folders(d).into_iter().filter(|f| !f.path.is_empty()) {
+            if !listed.iter().any(|f| ScriptFolder::same_path(&f.path, &folder.path)) {
+                listed.push(folder);
+            }
+        }
+        app.ui.scriptographer_folders = listed;
         app.prefs_changed = true;
         app.scripts.forget_tree();
         app.ui.dialog = None;
@@ -133,14 +139,18 @@ fn body(app: &mut VectorcraftApp, ui: &mut egui::Ui, d: &mut Dialog) {
         let r = crate::picks::in_dialog(app, d, move |app, d| {
             if let Some(path) = crate::picks::folder(app) {
                 let mut list = folders(d);
-                match row.and_then(|i| list.get_mut(i)) {
-                    Some(folder) => folder.path = path,
-                    None => {
-                        let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                        list.push(ScriptFolder::new(name, path));
+                // A folder is listed once: picking one another row has leaves this row as it was.
+                let taken = list.iter().enumerate().any(|(i, f)| Some(i) != row && ScriptFolder::same_path(&f.path, &path));
+                if !taken {
+                    match row.and_then(|i| list.get_mut(i)) {
+                        Some(folder) => folder.path = path,
+                        None => {
+                            let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                            let _ = ScriptFolder::add(&mut list, name, path);
+                        }
                     }
+                    d.fields.insert("folders".into(), json!(list));
                 }
-                d.fields.insert("folders".into(), json!(list));
             }
             Ok(())
         });
