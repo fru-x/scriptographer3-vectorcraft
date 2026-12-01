@@ -128,6 +128,16 @@ fn writes_guides_and_clip_masks<E: Engine>() {
     assert_eq!(is(&children[0]), (false, true));
 }
 
+/// Dashes scripts set are the stroke's, and go with an empty dash array.
+fn writes_dashes<E: Engine>() {
+    let (mut s, a, _) = document();
+    let dash = |s: &Session| node(s, a).appearance.stroke().unwrap().dash.clone().map(|d| (d.pattern, d.offset));
+    run::<E>(&mut s, "var path = project.activeLayer.firstChild\npath.strokeColor = 'black'\npath.dashArray = [4, 2]\npath.dashOffset = 1");
+    assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0)));
+    run::<E>(&mut s, "project.activeLayer.firstChild.dashArray = []");
+    assert_eq!(dash(&s), None);
+}
+
 /// An item the document can't hold is left out, with a message, and the rest of the turn's changes
 /// go in; later turns go on without it.
 fn an_item_the_document_cant_hold_is_left_out<E: Engine>() {
@@ -1955,6 +1965,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_guides_and_clip_masks() {
                 super::writes_guides_and_clip_masks::<$engine>();
+            }
+
+            #[test]
+            fn writes_dashes() {
+                super::writes_dashes::<$engine>();
             }
 
             #[test]
