@@ -1777,10 +1777,18 @@ pub fn set_up_script_folders(app: &mut VectorcraftApp, examples: &Path, my_scrip
     match crate::script_examples::install(examples) {
         Ok(()) => {
             let path = examples.to_string_lossy().into_owned();
-            if !app.ui.scriptographer_folders.iter().any(|f| f.sealed && f.path == path) {
-                let folder = ScriptFolder { sealed: true, ..ScriptFolder::new(tl!("Examples"), path) };
-                app.ui.scriptographer_folders.insert(0, folder);
-                app.prefs_changed = true;
+            // The panel lists the Examples once, sealed: a folder already at their path is them.
+            match app.ui.scriptographer_folders.iter_mut().find(|f| ScriptFolder::same_path(&f.path, &path)) {
+                Some(folder) if !folder.sealed => {
+                    folder.sealed = true;
+                    app.prefs_changed = true;
+                }
+                Some(_) => {}
+                None => {
+                    let folder = ScriptFolder { sealed: true, ..ScriptFolder::new(tl!("Examples"), path) };
+                    app.ui.scriptographer_folders.insert(0, folder);
+                    app.prefs_changed = true;
+                }
             }
         }
         Err(e) => app.scripts.push_log(format!("{}: {e}", examples.display()), true),

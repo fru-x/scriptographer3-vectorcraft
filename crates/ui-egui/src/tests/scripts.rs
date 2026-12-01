@@ -2021,6 +2021,20 @@ fn new_scripts_go_elsewhere_than_the_examples() {
     assert!(mine.join("Sub").is_dir() && !examples.join("Tools").join("Sub").exists());
 }
 
+/// A folder already listed at the Examples' path is the Examples: the app seals it instead of
+/// listing them twice.
+#[test]
+fn the_examples_are_listed_once() {
+    let (mut app, _) = app();
+    let examples = crate::tests::scripts::TempFolder::new("examples-once");
+    let mut listed = examples.script_folder("Mine");
+    listed.path.push('/');
+    app.ui.scriptographer_folders = vec![listed];
+    crate::scripts::set_up_script_folders(&mut app, &examples.0, None);
+    assert_eq!(app.ui.scriptographer_folders.len(), 1, "one folder, not two");
+    assert!(app.ui.scriptographer_folders[0].sealed, "and it is the Examples");
+}
+
 /// A new script named without an extension is a `.js` script, which the panel lists; a name for
 /// another kind of file is refused.
 #[test]
