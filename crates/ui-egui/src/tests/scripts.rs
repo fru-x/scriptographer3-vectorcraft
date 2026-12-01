@@ -472,6 +472,20 @@ fn quit_shuts_the_scripts_down_with_no_document_open() {
     assert!(app.scripts.log().iter().any(|l| l.text == "shut down"));
 }
 
+/// Stop runs a script's `onStop` even when no document is open, as Quit does with `onShutdown`.
+#[test]
+fn stop_runs_the_handler_with_no_document_open() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new("script.keepAlive = true\nfunction onFrame() {}\nfunction onStop() { console.log('stop') }");
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    app.session.active_mut().unwrap().mark_saved();
+    app.run("file.close", json!({})).unwrap();
+    assert!(app.session.documents().is_empty());
+    app.run("ui.scriptographerStop", json!({})).unwrap();
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"stop"), "{log:?}");
+}
+
 /// The window's close button runs the scripts' `onShutdown`, as Quit does.
 #[test]
 fn the_close_button_shuts_the_scripts_down() {

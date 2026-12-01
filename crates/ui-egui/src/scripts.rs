@@ -625,8 +625,9 @@ pub(crate) fn notify(app: &mut VectorcraftApp, handler: &'static str) {
     scripts.extend(app.scripts.console.take());
     let until = Instant::now() + FRAME_WAIT;
     scripts.retain_mut(|script| {
-        if handler == "onShutdown" && app.session.active().is_none() {
-            // Nothing else can run without a document, and Quit ends the session anyway.
+        if app.session.active().is_none() {
+            // No other work can run without a document; a handler needs none (Quit ends the
+            // session anyway), so drop what was queued and run it in the throwaway project.
             script.queued.clear();
         }
         script.queued.push_back(Work::Handler(handler));
@@ -797,9 +798,9 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: Option<f64>, 
     // The document as the work sent in this frame found it:
     let mut found = None;
     loop {
-        // Waiting on a dialog, or for a document to work in: nothing else until then. A shutdown
+        // Waiting on a dialog, or for a document to work in: nothing else until then. An app
         // handler needs no document and runs even when the last one closed.
-        if script.asking.is_some() || (app.session.active().is_none() && !matches!(script.queued.front(), Some(Work::Handler("onShutdown")))) {
+        if script.asking.is_some() || (app.session.active().is_none() && !matches!(script.queued.front(), Some(Work::Handler(_)))) {
             return Ok(true);
         }
         if script.busy.is_none() {
@@ -875,9 +876,9 @@ fn is_drawn_stale(app: &VectorcraftApp, script: &Running) -> bool {
 
 /// Sends `work` to the script at `now` (milliseconds since it started), with the active document.
 fn send(app: &mut VectorcraftApp, script: &mut Running, now: f64, work: Work) -> Result<(), String> {
-    // With no document open, `onShutdown` still calls its handler in a throwaway project; any
-    // changes it makes have no document to go back to and `write_back` drops them.
-    let no_document = matches!(&work, Work::Handler("onShutdown")) && app.session.active().is_none();
+    // With no document open, an app handler still runs in a throwaway project; any changes it
+    // makes have no document to go back to and `write_back` drops them.
+    let no_document = matches!(&work, Work::Handler(_)) && app.session.active().is_none();
     let (uid, doc, selection, artboard, index) = if no_document {
         (SHUTDOWN_UID, Arc::new(Document::new(1.0, 1.0)), Selection::default(), 0, None)
     } else {
