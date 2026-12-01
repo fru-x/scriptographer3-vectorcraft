@@ -13,7 +13,7 @@ use craft_geom::{Affine, Anchor, AnchorKind, PathData, Point, SubPath};
 use serde_json::{Map, Value as Json, json};
 use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{
-    Appearance, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
+    Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
 };
 
 use crate::binding::{Patch, node, number};
@@ -840,6 +840,21 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     }
     if let Some(limit) = changed("miterLimit").and_then(Json::as_f64) {
         stroke.miter_limit = limit.max(1.0);
+    }
+    if changed("dashArray").is_some() || changed("dashOffset").is_some() {
+        let pattern: Vec<f64> = props
+            .get("dashArray")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| n.max(0.0))
+            .collect();
+        let offset = props.get("dashOffset").and_then(Json::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0);
+        // Aligning dashes to corners is VectorCraft's own, and stays:
+        let align_corners = stroke.dash.as_ref().is_some_and(|dash| dash.align_corners);
+        stroke.dash = (!pattern.is_empty()).then_some(Dash { pattern, offset, align_corners });
     }
 }
 
