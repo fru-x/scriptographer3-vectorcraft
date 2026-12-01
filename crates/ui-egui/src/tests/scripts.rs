@@ -443,6 +443,22 @@ fn a_tool_script_gets_the_plain_keys() {
     assert_eq!(left, [key(egui::Key::V, egui::Modifiers::COMMAND)], "Cmd+V stays the app's");
 }
 
+/// A tool script run again after an edit handles the keys its new code does: its tool keeps its
+/// place.
+#[test]
+fn a_tool_script_run_again_gets_its_new_keys() {
+    let (mut app, _) = app();
+    let tool = tempfile_path::Path::new("function onMouseDown(event) {}");
+    app.run("ui.scriptographerRun", json!({ "path": tool.0.to_string_lossy() })).unwrap();
+    std::fs::write(&tool.0, "function onKeyDown(event) { console.log(event.key) }").unwrap();
+    app.run("ui.scriptographerRun", json!({ "path": tool.0.to_string_lossy() })).unwrap();
+    let key = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput { events: vec![key], ..Default::default() }, |ui| crate::scripts::keys(&mut app, ui.ctx()));
+    out.textures_delta.clear();
+    assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("a"));
+}
+
 /// Quit runs the scripts' `onShutdown` once the unsaved documents are answered for, even with no
 /// document left open.
 #[test]

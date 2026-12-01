@@ -857,7 +857,12 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: Option<f64>, 
             // As Scriptographer's tool button: the tool script runs, and its tool is the active
             // tool.
             script.tool = true;
-            if app.scripts.tool().is_none_or(|t| t != path) {
+            // Run again after an edit: it keeps its place, with the keys it handles now.
+            if app.scripts.tool.as_ref().is_some_and(|t| t.path == path) {
+                if let Some(tool) = app.scripts.tool.as_mut() {
+                    tool.keys = keys;
+                }
+            } else {
                 app.scripts.tool = Some(ToolScript { path, keys });
                 app.scripts.tool_active = true;
                 script.queued.push_back(Work::Activate(true));
