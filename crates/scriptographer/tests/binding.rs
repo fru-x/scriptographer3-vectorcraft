@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use craft_geom::{Affine, Point, Rect};
+use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{LiveShape, Node, NodeId, NodeKind};
@@ -136,6 +136,34 @@ fn writes_dashes<E: Engine>() {
     assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0)));
     run::<E>(&mut s, "project.activeLayer.firstChild.dashArray = []");
     assert_eq!(dash(&s), None);
+}
+
+/// A path of several subpaths is a compound path to scripts, with all of them.
+fn paths_of_several_subpaths_are_compound_paths<E: Engine>() {
+    let (mut s, _, _) = document();
+    run::<E>(&mut s, "new CompoundPath({ children: [Path.rectangle([0, 0], [20, 20]), Path.rectangle([5, 5], [10, 10])] })");
+    let new = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!(new.path_data().map(|p| p.subpaths.len()), Some(2), "one path of two subpaths");
+    let output = run::<E>(&mut s, "var path = project.activeLayer.lastChild\nconsole.log(path.className, path.children.length, path.bounds)");
+    assert_eq!(output, ["CompoundPath 2 { x: 0, y: 0, width: 20, height: 20 }"]);
+}
+
+/// Fill rules go both ways, for paths there and new ones.
+fn fill_rules_go_both_ways<E: Engine>() {
+    let (mut s, a, _) = document();
+    run::<E>(
+        &mut s,
+        "project.activeLayer.firstChild.fillRule = 'evenodd'\n\
+         new CompoundPath({ children: [Path.rectangle([0, 0], [20, 20]), Path.rectangle([5, 5], [10, 10])], fillRule: 'evenodd' })",
+    );
+    let rule = |node: &Node| match node.kind {
+        NodeKind::Path { rule, .. } | NodeKind::Compound { rule, .. } => rule,
+        _ => panic!("not a path"),
+    };
+    let new = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!((rule(&node(&s, a)), rule(&new)), (FillRule::EvenOdd, FillRule::EvenOdd));
+    let output = run::<E>(&mut s, "console.log(project.activeLayer.firstChild.fillRule, project.activeLayer.lastChild.fillRule)");
+    assert_eq!(output, ["evenodd evenodd"]);
 }
 
 /// An item the document can't hold is left out, with a message, and the rest of the turn's changes
@@ -1970,6 +1998,16 @@ macro_rules! engine_tests {
             #[test]
             fn writes_dashes() {
                 super::writes_dashes::<$engine>();
+            }
+
+            #[test]
+            fn paths_of_several_subpaths_are_compound_paths() {
+                super::paths_of_several_subpaths_are_compound_paths::<$engine>();
+            }
+
+            #[test]
+            fn fill_rules_go_both_ways() {
+                super::fill_rules_go_both_ways::<$engine>();
             }
 
             #[test]
