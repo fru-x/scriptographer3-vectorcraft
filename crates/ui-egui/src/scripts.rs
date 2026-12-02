@@ -305,14 +305,7 @@ impl Scripts {
     fn any_running(&self) -> bool {
         !self.running.is_empty()
             || self.console.as_ref().is_some_and(|s| {
-                s.busy.is_some()
-                    || !s.queued.is_empty()
-                    || s.wake.is_some()
-                    || s.effects
-                    || s.tool
-                    || s.open
-                    || s.listening
-                    || s.overlay.is_some()
+                s.busy.is_some() || !s.queued.is_empty() || s.wake.is_some() || s.effects || s.tool || s.open || s.listening || s.overlay.is_some()
             })
     }
 
@@ -580,7 +573,7 @@ pub(crate) fn evaluate(app: &mut VectorcraftApp, p: &Value) -> Result<Value, Str
     };
     app.scripts.push_log(format!("> {code}"), false);
     let before = app.session.doc().map_err(|e| e.to_string())?.doc.clone();
-    console.queued.push_back(Work::Execute(code));
+    console.queued.push_back(Work::Console(code));
     let result = execute(app, &mut console, RUN_WAIT);
     let changed = !Arc::ptr_eq(&before, &app.session.doc().map_err(|e| e.to_string())?.doc);
     app.scripts.console = Some(console);
@@ -927,6 +920,7 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, now: f64, work: Work) ->
     };
     script.busy = Some(match &work {
         Work::Execute(_) => Kind::Execute,
+        Work::Console(_) => Kind::Execute,
         Work::Frame => Kind::Frame,
         Work::Key(..) | Work::DocumentKey(_) => Kind::Key,
         Work::Palette(..) => Kind::Palette,

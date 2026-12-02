@@ -332,6 +332,9 @@ pub struct Runtime<E: Engine> {
     engine: E,
     host: Rc<RefCell<Host<E::Handle>>>,
     paper: E::Handle,
+    /// Whether the console's lines have taken PaperScript's operator helpers
+    /// ([`Runtime::execute_console`]).
+    console_ready: bool,
 }
 
 /// What the app gives a script when it starts: its file (none for code typed in the console), the
@@ -431,7 +434,7 @@ impl<E: Engine> Runtime<E> {
         install_globals(&mut engine)?;
         colors::install(&mut engine)?;
         let paper = engine.with_call(|call| object(call, &global, "paper"))?;
-        let mut runtime = Self { engine, host, paper };
+        let mut runtime = Self { engine, host, paper, console_ready: false };
         clone::install(&mut runtime.engine, &global)?;
         Ok(runtime)
     }
@@ -471,6 +474,39 @@ impl<E: Engine> Runtime<E> {
             Ok(())
         })?;
         self.failure()
+    }
+
+    /// Runs `source`, a line typed in the console, as a classic script in the realm's global scope,
+    /// so what it declares (`var`, `let`, `const`, `function`, `class`) stays for the next line, as
+    /// in Scriptographer's console. PaperScript's operators still work: the line is compiled first,
+    /// and their helpers come from PaperScript once. A line with top-level `await`, an `import`, the
+    /// `tool` or a handler's name runs as a script does ([`Runtime::execute`]).
+    pub fn execute_console(&mut self, scope: &Scope<E::Handle>, source: &str) -> Result<(), Error> {
+        if !self.console_ready {
+            // `__$__`, `$__` and `__$assign__` are PaperScript's own, and its wrapper takes them as
+            // parameters: a line that names them gets them.
+            self.execute(scope, "globalThis.__$__ = __$__; globalThis.$__ = $__; globalThis.__$assign__ = __$assign__")?;
+            let global = self.engine.global()?;
+            self.engine.with_call(|call| call.set(&global, "paper", &Value::Js(scope.0.clone())))?;
+            self.console_ready = true;
+        }
+        let (code, is_async) = self.engine.with_call(|call| {
+            let paper_script = object(call, &scope.0, "PaperScript")?;
+            let options = call.new_object()?;
+            let compiled = method(call, &paper_script, "compile", &[Value::String(source.to_owned()), Value::Js(options)])?;
+            let compiled = handle(compiled, "compile")?;
+            let code = match call.get(&compiled, "code")? {
+                Value::String(code) => code,
+                _ => return Err(Error::Script("`compile()` returned no code".into())),
+            };
+            let is_async = matches!(call.get(&compiled, "async")?, Value::Bool(true));
+            Ok((code, is_async))
+        })?;
+        let installs = ["onFrame", "onResize"].iter().chain(HANDLERS.iter()).any(|name| code.contains(*name));
+        if is_async || code.contains("__$import__(") || code.contains("tool.") || installs {
+            return self.execute(scope, source);
+        }
+        self.engine.eval(&code).map(|_| ())
     }
 
     /// The URL of the script's file, which its imports resolve against; none for code typed in
