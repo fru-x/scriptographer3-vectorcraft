@@ -300,6 +300,22 @@ impl Scripts {
         }
     }
 
+    /// Whether any script runs: one in `running`, or the console's own, when it has work or goes on
+    /// by itself.
+    fn any_running(&self) -> bool {
+        !self.running.is_empty()
+            || self.console.as_ref().is_some_and(|s| {
+                s.busy.is_some()
+                    || !s.queued.is_empty()
+                    || s.wake.is_some()
+                    || s.effects
+                    || s.tool
+                    || s.open
+                    || s.listening
+                    || s.overlay.is_some()
+            })
+    }
+
     /// Makes the app's own tools active again: the canvas no longer sends pointer events to the
     /// tool script, which stays assigned to the Scriptographer Tool.
     pub fn deselect_tool(&mut self) {
@@ -574,6 +590,11 @@ pub(crate) fn evaluate(app: &mut VectorcraftApp, p: &Value) -> Result<Value, Str
 
 /// `ui.scriptographerStop`: stop every running script, and the console's `onFrame` and intervals.
 pub(crate) fn stop(app: &mut VectorcraftApp) -> Result<Value, String> {
+    // Nothing runs: the console's project, the Scriptographer Tool and any script dialog stay as
+    // they are, as pressing Stop changes nothing when nothing runs.
+    if !app.scripts.any_running() {
+        return Ok(json!({ "stopped": 0 }));
+    }
     notify(app, "onStop");
     let stopped = app.scripts.running.len();
     app.scripts.running.clear();

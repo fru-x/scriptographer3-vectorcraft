@@ -301,6 +301,32 @@ fn an_endless_script_goes_on_alone_until_stopped() {
     assert!(!app.scripts.is_running());
 }
 
+/// Stop Running Scripts with nothing running changes nothing: the console's project keeps its
+/// globals for the next thing typed.
+#[test]
+fn stop_with_nothing_running_keeps_the_console() {
+    let (mut app, _) = app();
+    let ctx = egui::Context::default();
+    // The console's first line starts the script engine, which takes longer than its wait: frames
+    // finish it.
+    let settle = |app: &mut VectorcraftApp| {
+        for i in 0..200 {
+            crate::scripts::frame(app, &ctx, 1.0 + i as f64 * 0.05);
+            if !app.scripts.is_running() {
+                break;
+            }
+        }
+    };
+    app.run("ui.scriptographerEvaluate", json!({ "code": "globalThis.keepMe = 42" })).unwrap();
+    settle(&mut app);
+
+    let stopped = app.run("ui.scriptographerStop", json!({})).unwrap();
+    assert_eq!(stopped["stopped"], 0, "nothing runs");
+    app.run("ui.scriptographerEvaluate", json!({ "code": "console.log(typeof keepMe)" })).unwrap();
+    settle(&mut app);
+    assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("number"));
+}
+
 /// Scripts whose frames hang hold up a frame for at most one wait between them, and the frames
 /// after it not at all: the app goes on while they work.
 #[test]
