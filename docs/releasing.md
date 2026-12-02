@@ -90,7 +90,9 @@ The build option is in
   `apps/vectorcraft/src/open_documents.rs` opens like files named on the command line.
 - **Signing** goes inside-out with the hardened runtime and a secure timestamp: the executable
   first, then the bundle, with no `--deep` on the final signature. The entitlements
-  (`entitlements.plist`) are deliberately empty.
+  (`entitlements.plist`) grant only the JIT (`com.apple.security.cs.allow-jit`, and unsigned
+  executable memory for V8 on Intel): Scriptographer's V8 compiles to executable memory, which
+  the hardened runtime forbids without them (the app crashed at the first script otherwise).
 - **Notarization:** the app is zipped and sent with `xcrun notarytool submit --wait`, then the
   ticket is stapled and checked with `stapler validate` and `spctl`. The app goes on a DMG
   (`hdiutil create -srcfolder`, retried when a CI runner's device is busy, with an `Applications` link
