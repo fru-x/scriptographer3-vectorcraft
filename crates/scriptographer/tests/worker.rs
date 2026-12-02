@@ -36,8 +36,8 @@ fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
     worker.send(Request::Run { uid: st.uid, doc: st.doc.clone(), selection: st.selection.clone(), artboard: 0, style, now, view: None, work });
 }
 
-/// Applies the replies until `Done`, as the app does, and returns `Done`'s error.
-fn settle(s: &mut Session, worker: &Worker) -> Option<String> {
+/// Applies the replies until `Done`, as the app does: its error, and what the work printed.
+fn finish(s: &mut Session, worker: &Worker) -> (Option<String>, Vec<String>) {
     loop {
         match worker.recv(WAIT).expect("a reply") {
             Reply::Changes { patch, .. } => {
@@ -45,11 +45,24 @@ fn settle(s: &mut Session, worker: &Worker) -> Option<String> {
                 let st = s.active().unwrap();
                 worker.send(Request::Applied { result, doc: st.doc.clone(), selection: st.selection.clone(), behind: false });
             }
-            Reply::Done { error, .. } => return error,
+            Reply::Done { output, error, .. } => return (error, output),
             Reply::Key { .. } => {}
             Reply::Ask(question) => panic!("unexpected dialog: {question}"),
         }
     }
+}
+
+/// Applies the replies until `Done`, as the app does, and returns `Done`'s error.
+fn settle(s: &mut Session, worker: &Worker) -> Option<String> {
+    finish(s, worker).0
+}
+
+/// Sends `source` as a line typed in the console, and returns what it printed.
+fn console(s: &mut Session, worker: &Worker, source: &str) -> Vec<String> {
+    send(s, worker, Work::Console(source.to_owned()));
+    let (error, output) = finish(s, worker);
+    assert_eq!(error, None);
+    output
 }
 
 fn left(s: &Session) -> f64 {
@@ -306,4 +319,18 @@ fn new_text_takes_the_text_style_and_new_paths_the_current_style() {
     assert!(!text.has_stroke(), "no stroke");
     let path = nodes.iter().rev().find(|n| matches!(n.kind, vectorcraft_doc::NodeKind::Path { .. })).unwrap();
     assert!(!path.appearance.stroke().unwrap().paint.is_none(), "the path's stroke");
+}
+
+/// A line typed in the console goes on from one line to the next: what it declares stays, and
+/// PaperScript's operators still work.
+#[test]
+fn the_console_goes_on_from_one_line_to_the_next() {
+    let mut s = session();
+    let worker = spawn();
+    console(&mut s, &worker, "var answer = 6 * 7");
+    assert_eq!(console(&mut s, &worker, "console.log(answer)"), ["42"]);
+    console(&mut s, &worker, "function twice(n) { return n * 2 }");
+    assert_eq!(console(&mut s, &worker, "console.log(twice(answer))"), ["84"]);
+    console(&mut s, &worker, "var corner = new Point(1, 2) + new Point(3, 4)");
+    assert_eq!(console(&mut s, &worker, "console.log(corner.x, corner.y)"), ["4 6"]);
 }

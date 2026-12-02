@@ -327,6 +327,27 @@ fn stop_with_nothing_running_keeps_the_console() {
     assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("number"));
 }
 
+/// Code typed in the console goes on from one line to the next: what a line declares stays for
+/// the next.
+#[test]
+fn the_console_keeps_what_a_line_declares() {
+    let (mut app, _) = app();
+    let ctx = egui::Context::default();
+    let settle = |app: &mut VectorcraftApp| {
+        for i in 0..200 {
+            crate::scripts::frame(app, &ctx, 1.0 + i as f64 * 0.05);
+            if !app.scripts.is_running() {
+                break;
+            }
+        }
+    };
+    app.run("ui.scriptographerEvaluate", json!({ "code": "var answer = 6 * 7" })).unwrap();
+    settle(&mut app);
+    app.run("ui.scriptographerEvaluate", json!({ "code": "console.log(answer)" })).unwrap();
+    settle(&mut app);
+    assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("42"));
+}
+
 /// Scripts whose frames hang hold up a frame for at most one wait between them, and the frames
 /// after it not at all: the app goes on while they work.
 #[test]
