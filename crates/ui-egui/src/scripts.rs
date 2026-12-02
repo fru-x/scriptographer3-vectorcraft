@@ -1782,15 +1782,18 @@ fn script_path(path: PathBuf) -> Result<PathBuf, String> {
     }
 }
 
-/// `p`'s `folder`, else the first scripts folder the panel shows; not one in a sealed folder (the
-/// Examples), whose scripts and folders go in the first shown folder that isn't.
+/// `p`'s `folder`, else the first scripts folder the panel shows. The Examples are sealed (the app
+/// rewrites them when its own change): a script or folder asked for there says so, rather than
+/// going in another folder without a word.
 fn target_folder(app: &VectorcraftApp, p: &Value) -> Result<PathBuf, String> {
     let folders = &app.ui.scriptographer_folders;
-    let is_sealed = |path: &Path| folders.iter().any(|f| f.sealed && path.starts_with(&f.path));
-    match p.get("folder").and_then(Value::as_str).map(PathBuf::from) {
-        Some(folder) if !is_sealed(&folder) => Ok(folder),
-        _ => folders.iter().find(|f| f.visible && !f.sealed).map(|f| PathBuf::from(&f.path)).ok_or_else(|| "choose a scripts folder first".into()),
+    if let Some(folder) = p.get("folder").and_then(Value::as_str).map(PathBuf::from) {
+        if let Some(sealed) = folders.iter().find(|f| f.sealed && folder.starts_with(&f.path)) {
+            return Err(format!("{}: the {} folder is sealed; choose another scripts folder", folder.display(), sealed.name));
+        }
+        return Ok(folder);
     }
+    folders.iter().find(|f| f.visible && !f.sealed).map(|f| PathBuf::from(&f.path)).ok_or_else(|| "choose a scripts folder first".into())
 }
 
 /// Sets up the scripts folders at launch: writes the Examples to `examples`, the app's folder for
