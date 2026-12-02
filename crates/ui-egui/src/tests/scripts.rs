@@ -2048,19 +2048,24 @@ fn launch_sets_up_the_examples_and_my_scripts() {
     assert_ne!(std::fs::read_to_string(&tree).unwrap(), "// changed", "written again for other examples");
 }
 
-/// New scripts and folders don't go in the Examples: with one of them selected, they go in the
-/// first folder shown that isn't sealed.
+/// New scripts and folders asked for in the Examples say the folder is sealed, rather than going
+/// in another folder without a word; without a folder they go in the first one shown that isn't.
 #[test]
-fn new_scripts_go_elsewhere_than_the_examples() {
+fn new_scripts_in_the_examples_say_the_folder_is_sealed() {
     let (mut app, _) = app();
     let temp = TempFolder::new("sealed");
     let (examples, mine) = (temp.0.join("Examples"), temp.0.join("Mine"));
     crate::scripts::set_up_script_folders(&mut app, &examples, Some(&mine));
     let inside = examples.join("Tools").to_string_lossy().into_owned();
-    let made = app.run("ui.scriptographerNewScript", json!({ "folder": inside, "name": "New.js" })).unwrap();
-    assert_eq!(made["path"], json!(mine.join("New.js").to_string_lossy()));
-    app.run("ui.scriptographerNewFolder", json!({ "folder": inside, "name": "Sub" })).unwrap();
-    assert!(mine.join("Sub").is_dir() && !examples.join("Tools").join("Sub").exists());
+    let refused = app.run("ui.scriptographerNewScript", json!({ "folder": inside, "name": "New.js" }));
+    assert!(refused.is_err(), "it says why: {refused:?}");
+    assert!(!examples.join("Tools").join("New.js").exists(), "nothing in the Examples");
+    assert!(!mine.join("New.js").exists(), "and nothing elsewhere without a word");
+    let refused = app.run("ui.scriptographerNewFolder", json!({ "folder": examples.to_string_lossy(), "name": "Sub" }));
+    assert!(refused.is_err(), "the folder too: {refused:?}");
+    assert!(!examples.join("Sub").exists());
+    let made = app.run("ui.scriptographerNewScript", json!({ "name": "New.js" })).unwrap();
+    assert_eq!(made["path"], json!(mine.join("New.js").to_string_lossy()), "no folder: the first one shown that isn't sealed");
 }
 
 /// A folder already listed at the Examples' path is the Examples: the app seals it instead of
