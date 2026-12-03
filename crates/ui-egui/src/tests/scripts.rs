@@ -2133,6 +2133,22 @@ fn a_new_script_named_without_an_extension_is_a_script() {
     assert!(refused.is_err(), "a .txt is no script");
 }
 
+/// A name the panel hides is no name for a new script or folder: what it made would never show,
+/// and an `__init__` script would run by itself without one.
+#[test]
+fn a_new_script_the_panel_hides_is_refused() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("hidden-name");
+    for name in [".hidden.js", "__init__.js"] {
+        let refused = app.run("ui.scriptographerNewScript", json!({ "folder": folder.0.to_string_lossy(), "name": name }));
+        assert!(refused.is_err(), "{name} is hidden");
+        assert!(!folder.0.join(name).exists(), "{name} was not made");
+    }
+    let refused = app.run("ui.scriptographerNewFolder", json!({ "folder": folder.0.to_string_lossy(), "name": "__tools" }));
+    assert!(refused.is_err(), "a hidden folder is no name either");
+    assert!(!folder.0.join("__tools").exists());
+}
+
 /// Every example runs without an error.
 #[test]
 fn the_examples_run() {
