@@ -1026,6 +1026,22 @@ fn init_scripts_run_by_themselves() {
     assert_eq!(names, ["Tools", "a.js"], "and the Tools folder shows no __init__");
 }
 
+/// An `__init__` script runs once: its timers and frame handlers don't keep it running after its
+/// work.
+#[test]
+fn an_init_script_runs_once_and_does_not_stay_alive() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-once");
+    let init = folder.0.join("__init__.js");
+    std::fs::write(&init, "script.keepAlive = true\nconsole.log('ready')\nfunction onFrame() { console.log('frame') }").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    assert!(app.scripts.log().iter().any(|l| l.text == "ready"), "it ran");
+    assert!(!app.scripts.running_paths().contains(&init), "and stopped when its work was done");
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.5);
+    assert_eq!(app.scripts.log().iter().filter(|l| l.text == "frame").count(), 0, "its onFrame doesn't run");
+}
+
 /// A script runs by itself only when it is named `__init__`: `__init__helpers.js`, which the panel
 /// hides, is no init script.
 #[test]

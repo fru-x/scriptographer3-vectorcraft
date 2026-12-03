@@ -194,6 +194,9 @@ struct Running {
     answers: VecDeque<bool>,
     /// Whether it set `script.keepAlive`: it then goes on when another script runs.
     keep_alive: bool,
+    /// Whether it is one of the folders' `__init__` scripts: it runs once, and its timers,
+    /// effects and palettes don't keep it running after its work.
+    init: bool,
     /// What its draw handlers last drew, if anything: it then keeps running.
     overlay: Option<Drawn>,
 }
@@ -540,6 +543,11 @@ fn defines(code: &str, name: &str) -> bool {
 /// `ui.scriptographerRun`: run the script at `path`, or the file the user picks. A script that is still
 /// working after a moment goes on on its own: `started` instead of its result.
 pub(crate) fn run(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> {
+    run_with(app, p, false)
+}
+
+/// [`run`], with `init` marking one of the folders' `__init__` scripts: it runs once.
+fn run_with(app: &mut VectorcraftApp, p: &Value, init: bool) -> Result<Value, String> {
     if app.services.open_async.is_some() {
         return Err("Running scripts needs the desktop app".into());
     }
@@ -557,6 +565,7 @@ pub(crate) fn run(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> 
     // and the tool script; run again, it replaces the one that runs from the same file.
     app.scripts.running.retain(|s| s.path.as_deref() != Some(&path) && (s.keep_alive || s.tool));
     let mut script = start(app, file_name(&path), Some(path), source)?;
+    script.init = init;
     let result = execute(app, &mut script, RUN_WAIT);
     let changed = !Arc::ptr_eq(&before, &app.session.doc().map_err(|e| e.to_string())?.doc);
     let (working, running, tool) = (script.busy.is_some(), script.wake.is_some() || script.effects, script.tool);
@@ -713,6 +722,7 @@ fn start(app: &VectorcraftApp, name: String, path: Option<PathBuf>, source: Stri
         listening: false,
         answers: VecDeque::new(),
         keep_alive: false,
+        init: false,
         overlay: None,
     })
 }
@@ -750,7 +760,7 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
         let mut count = 0;
         for path in folders.iter().filter(|f| f.visible).flat_map(|f| init_scripts(Path::new(&f.path), 0, &mut count)) {
             // A failing script says so in the log.
-            let _ = run(app, &json!({ "path": path.to_string_lossy() }));
+            let _ = run_with(app, &json!({ "path": path.to_string_lossy() }), true);
         }
         notify(app, "onStartup");
     }
@@ -840,12 +850,15 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: Option<f64>, 
                     Some(_) if script.wake.is_some_and(|wake| wake <= now) || is_behind(app, script) || script.worker.has_changes() => Work::Frame,
                     _ if is_drawn_stale(app, script) => Work::Draw,
                     _ => {
-                        return Ok(script.wake.is_some()
-                            || script.effects
-                            || script.tool
-                            || script.open
-                            || script.listening
-                            || script.overlay.is_some());
+                        // An `__init__` script runs once: its timers, effects and palettes don't
+                        // keep it running after its work.
+                        return Ok(!script.init
+                            && (script.wake.is_some()
+                                || script.effects
+                                || script.tool
+                                || script.open
+                                || script.listening
+                                || script.overlay.is_some()));
                     }
                 },
             };
