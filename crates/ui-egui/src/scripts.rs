@@ -401,7 +401,8 @@ fn list(folder: &Path, depth: usize, count: &mut usize) -> Vec<Entry> {
 }
 
 /// The `__init__` scripts in `folder` and the folders in it, sorted by name, among the first
-/// [`MAX_ENTRIES`] entries, as the panel lists them.
+/// [`MAX_ENTRIES`] entries, as the panel lists them. The `__init__` scripts and what the panel
+/// hides use none of those entries.
 fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -410,19 +411,27 @@ fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> 
     paths.sort();
     let mut found = Vec::new();
     for path in paths {
+        // The `__init__` scripts run by themselves and the panel hides them, so they use none of
+        // the entries it lists.
+        if path.is_file()
+            && path.file_stem().is_some_and(|stem| stem == "__init__")
+            && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        {
+            found.push(path);
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Hidden files and folders use none of the panel's entries either: nothing runs from what
+        // the panel can't show, and what it hides doesn't keep it from showing what comes after.
+        if name.starts_with('.') || name.starts_with("__") {
+            continue;
+        }
         if *count >= MAX_ENTRIES {
             break;
         }
         *count += 1;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // A folder the panel hides holds no init scripts either: nothing runs from what the panel
-        // can't show.
-        if path.is_dir() && !name.starts_with('.') && !name.starts_with("__") && depth < MAX_DEPTH {
+        if path.is_dir() && depth < MAX_DEPTH {
             found.extend(init_scripts(&path, depth + 1, count));
-        } else if path.file_stem().is_some_and(|stem| stem == "__init__")
-            && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
-        {
-            found.push(path);
         }
     }
     found
