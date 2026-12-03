@@ -1836,10 +1836,15 @@ pub fn set_up_script_folders(app: &mut VectorcraftApp, examples: &Path, my_scrip
     }
 }
 
-/// `name` in `folder`, when it is a plain file name not taken yet.
+/// `name` in `folder`, when it is a plain file name not taken yet and the panel doesn't hide it: a
+/// script or folder made with a hidden name would never show, and an `__init__` script would run by
+/// itself without one.
 fn child(folder: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || Path::new(name).file_name().is_none_or(|n| n != name) {
         return Err(format!("{name}: not a file name"));
+    }
+    if name.starts_with('.') || name.starts_with("__") {
+        return Err(format!("{name}: the Scripts panel hides a name that starts with '.' or '__'"));
     }
     let path = folder.join(name);
     if path.exists() {
