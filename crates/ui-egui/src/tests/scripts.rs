@@ -1094,6 +1094,22 @@ fn init_scripts_are_found_among_the_entries_the_panel_lists() {
     assert!(log.contains(&"first") && !log.contains(&"past them"), "{log:?}");
 }
 
+/// Hidden files use none of the entries the panel lists, so a folder full of them doesn't keep the
+/// `__init__` scripts after them from running.
+#[test]
+fn hidden_files_use_none_of_the_panels_entries() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-hidden-many");
+    for i in 0..crate::scripts::MAX_ENTRIES {
+        std::fs::write(folder.0.join(format!(".hidden{i:05}")), "").unwrap();
+    }
+    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Many")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"ready"), "{log:?}");
+}
+
 /// `script.preferences` keeps what a script puts there for its next run, as in Scriptographer:
 /// Paper.js's objects too, in the app's storage folder.
 #[test]
