@@ -2251,3 +2251,11 @@ fn a_tool_has_every_handler_paper_script_gives_it() {
     assert!(!crate::scripts::is_tool("project.onActivate = function(previous) {}"), "a project's handler is no tool");
     assert!(crate::scripts::is_tool("tool.onMouseDown = function(event) {}"));
 }
+
+/// An object literal's property named after a handler does not make the script a tool.
+#[test]
+fn an_object_property_named_after_a_handler_does_not_make_a_script_a_tool() {
+    assert!(!crate::scripts::is_tool("var options = { onMouseDown: 1 };"));
+    assert!(!crate::scripts::is_tool("var handlers = { onKeyDown: function(event) {} };"));
+    assert!(crate::scripts::is_tool("function onMouseDown(event) {}"));
+}
