@@ -528,13 +528,12 @@ fn without_comments_and_strings(source: &str) -> String {
     out
 }
 
-/// Whether `code` defines `name`: a whole word followed by `=`, `(` or `:`.
+/// Whether `code` defines `name`: a whole word followed by `=` or `(`.
 fn defines(code: &str, name: &str) -> bool {
     code.match_indices(name).any(|(i, _)| {
         let before = code[..i].chars().next_back();
         let after = code[i + name.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
-            && (after.starts_with('=') || after.starts_with('(') || after.starts_with(':'))
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') && (after.starts_with('=') || after.starts_with('('))
     })
 }
 
