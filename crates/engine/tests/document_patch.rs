@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use vectorcraft_doc::NodeId;
+use vectorcraft_doc::pattern::TileType;
 use vectorcraft_engine::Session;
 
 fn id(v: &Value) -> u64 {
@@ -321,6 +322,19 @@ fn patterns_keep_what_isnt_given() {
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(document(&mut s), before);
+}
+
+#[test]
+fn patterns_take_their_options() {
+    let (mut s, _) = tiles();
+    let tiling = json!({"type": "brickByColumn", "offset": 0.25});
+    let entry = json!({"name": "Tiles", "tileType": tiling, "overlap": {"rightInFront": true}, "hSpacing": 4, "vSpacing": 2, "sizeTileToArt": true});
+    s.execute("document.patch", &json!({"patterns": [entry]})).unwrap();
+    let def = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(def.tile_type, TileType::BrickByColumn { offset: 0.25 });
+    assert!(def.overlap.right_in_front && !def.overlap.bottom_in_front);
+    assert_eq!(tile(&s, "Tiles"), [8.0, 9.0, 34.0, 32.0], "the art's bounds and the spacing");
+    assert!(s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "tileType": "brick"}]})).is_err());
 }
 
 /// A tile given is the caller's own, so Size Tile to Art turns off; art alone refits the tile.

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use craft_geom::{Affine, FillRule, PathData, Rect};
 use serde_json::{Map, Value, json};
 use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, Paint};
+use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{
     AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, SymbolBoxes, TextKind, TextObject,
 };
@@ -398,10 +399,11 @@ pub fn item_json(node: &Node, selection: &Selection) -> Value {
     }
 }
 
-/// A definition as Paper.js JSON, by its key: `pattern/<name>` is a pattern, its art as one group
-/// in pattern space, where its tile starts at the origin, as the pattern's paints place it, and
-/// `symbol/<name>` a symbol, its art where its instances' matrices place it. A pattern or symbol
-/// the document doesn't have is empty, so what uses it keeps it. None for any other key.
+/// A definition as Paper.js JSON, by its key: `pattern/<name>` is a pattern with its tiling, its
+/// art as one group in pattern space, where its tile starts at the origin, as the pattern's paints
+/// place it, and `symbol/<name>` a symbol, its art where its instances' matrices place it. A
+/// pattern or symbol the document doesn't have is empty, so what uses it keeps it. None for any
+/// other key.
 pub fn definition_json(doc: &Document, key: &str) -> Option<Value> {
     if let Some(name) = key.strip_prefix("symbol/") {
         let art = doc.symbols.iter().find(|s| s.name == name).and_then(|s| tree_json(&s.art));
@@ -421,14 +423,36 @@ pub fn definition_json(doc: &Document, key: &str) -> Option<Value> {
                     tree_json(&node)
                 })
                 .collect();
-            json!([
-                "PatternDefinition",
-                ["Group", { "applyMatrix": true, "children": children }],
-                { "tile": ["Rectangle", 0, 0, tile.width(), tile.height()], "name": name }
-            ])
+            let (pitch, shift) = tiling(pattern.tile_type);
+            let mut props = json!({
+                "pitch": pitch,
+                "shift": shift,
+                "rightInFront": pattern.overlap.right_in_front,
+                "bottomInFront": pattern.overlap.bottom_in_front,
+                "name": name,
+            });
+            // A tile sized to the art is the size Paper.js gives one without a size:
+            if pattern.size_tile_to_art {
+                props["spacing"] = json!([pattern.h_spacing, pattern.v_spacing]);
+            } else {
+                props["size"] = json!([tile.width(), tile.height()]);
+            }
+            json!(["PatternDefinition", ["Group", { "applyMatrix": true, "children": children }], props])
         }
         None => json!(["PatternDefinition", ["Group", {}]]),
     })
+}
+
+/// A tile type as Paper.js arranges tiles: the distance between their columns and rows, and the
+/// shift of each row or column, in tiles.
+pub(crate) fn tiling(tile_type: TileType) -> ([f64; 2], [f64; 2]) {
+    match tile_type {
+        TileType::Grid => ([1.0, 1.0], [0.0, 0.0]),
+        TileType::BrickByRow { offset } => ([1.0, 1.0], [offset, 0.0]),
+        TileType::BrickByColumn { offset } => ([1.0, 1.0], [0.0, offset]),
+        TileType::HexByColumn => ([0.75, 1.0], [0.0, 0.5]),
+        TileType::HexByRow => ([1.0, 0.75], [0.5, 0.0]),
+    }
 }
 
 /// The keys of the document's definitions of the Paper.js class `class`, `SymbolDefinition` or

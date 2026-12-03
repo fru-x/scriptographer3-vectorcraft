@@ -9,6 +9,7 @@ use craft_geom::Rect;
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, ImageBlob, Node, NodeId, NodeKind};
 
+use super::patterncmds::PatternOptions;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
@@ -20,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Patch Document",
         [],
         None,
-        "{label?: undo step name (default \"Edit\"), extend?: true adds to the newest undo step instead of recording one (for a caller whose last edit that step is), remove?: [ids], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], replace?: [object JSON with its id (a container sent without its children keeps them)], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON]}] (a new pattern swatch, or an existing one's tile and art replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names)} applied in that order, the images, patterns and symbols first, as one undo step; during an interaction (a drag) it applies beneath it, leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {ids: [the new id of each insert], skipped?: [the objects left out], skippedPatterns?: [names], skippedSymbols?: [names]}",
+        "{label?: undo step name (default \"Edit\"), extend?: true adds to the newest undo step instead of recording one (for a caller whose last edit that step is), remove?: [ids], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], replace?: [object JSON with its id (a container sent without its children keeps them)], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON], tileType?: {type: grid|brickByRow|brickByColumn|hexByColumn|hexByRow, offset?: brick offset}, overlap?: {rightInFront?: bool, bottomInFront?: bool}, hSpacing?, vSpacing?, sizeTileToArt?: bool}] (a new pattern swatch, or an existing one's with what's given replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names)} applied in that order, the images, patterns and symbols first, as one undo step; during an interaction (a drag) it applies beneath it, leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {ids: [the new id of each insert], skipped?: [the objects left out], skippedPatterns?: [names], skippedSymbols?: [names]}",
         has_doc,
         patch
     )]
@@ -48,10 +49,17 @@ struct Ops {
     replaces: Vec<(Node, bool)>,
     orders: Vec<(Parent, Vec<Slot>)>,
     threads: Vec<Vec<Slot>>,
-    /// Each pattern's name, and its tile and art when given.
-    patterns: Vec<(String, Option<Rect>, Option<Vec<Node>>)>,
+    patterns: Vec<PatternEntry>,
     symbols: Vec<(String, Node)>,
     images: Vec<ImageBlob>,
+}
+
+/// A pattern a patch sets: its name, its tile and art when given, and its options.
+struct PatternEntry {
+    name: String,
+    tile: Option<Rect>,
+    art: Option<Vec<Node>>,
+    options: PatternOptions,
 }
 
 /// What a patch left out: objects, and patterns and symbols by name.
@@ -144,7 +152,8 @@ fn parse(p: &Value) -> Result<Ops> {
                 Some(Value::Array(art)) => Some(art.iter().map(|node| parse_node(node.clone(), "patterns")).collect::<Result<Vec<_>>>()?),
                 Some(_) => return Err(bad(CMD, "patterns: art must be an array of objects")),
             };
-            Ok((name(entry, "patterns")?, tile, art))
+            let options = serde_json::from_value(entry.clone()).map_err(|e| bad(CMD, format!("patterns: {e}")))?;
+            Ok(PatternEntry { name: name(entry, "patterns")?, tile, art, options })
         })
         .collect::<Result<Vec<_>>>()?;
     let symbols = list(p, "symbols")?
@@ -186,8 +195,8 @@ fn apply(doc: &mut Document, ops: &Ops) -> Result<Vec<u64>> {
     for image in &ops.images {
         doc.images.entry(image.content_key()).or_insert_with(|| image.clone());
     }
-    for (name, tile, art) in &ops.patterns {
-        super::patterncmds::set_pattern(doc, name, *tile, art.as_deref()).map_err(|e| bad(CMD, format!("patterns: {e}")))?;
+    for PatternEntry { name, tile, art, options } in &ops.patterns {
+        super::patterncmds::set_pattern(doc, name, *tile, art.as_deref(), options).map_err(|e| bad(CMD, format!("patterns: {e}")))?;
     }
     for (name, art) in &ops.symbols {
         super::brushsym::set_symbol(doc, name, art).map_err(|e| bad(CMD, format!("symbols: {e}")))?;
@@ -323,7 +332,7 @@ fn take_interactive_effects(preview: &mut Arc<Document>, base: &mut Arc<Document
 
 /// Leaves what's in `touched` out of `ops`. Returns what it left out.
 fn leave_out(ops: &mut Ops, touched: &Touched) -> Skipped {
-    let patterns = ops.patterns.extract_if(.., |(name, ..)| touched.patterns.contains(name)).map(|(name, ..)| name).collect();
+    let patterns = ops.patterns.extract_if(.., |entry| touched.patterns.contains(&entry.name)).map(|entry| entry.name).collect();
     let symbols = ops.symbols.extract_if(.., |(name, _)| touched.symbols.contains(name)).map(|(name, _)| name).collect();
     let mut objects: Vec<u64> =
         ops.remove.iter().chain(ops.replaces.iter().map(|(n, _)| &n.id)).filter(|id| touched.nodes.contains(id)).map(|id| id.0).collect();

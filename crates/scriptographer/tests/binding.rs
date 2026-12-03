@@ -8,6 +8,7 @@ use std::sync::Arc;
 use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
@@ -752,12 +753,12 @@ fn reads_patterns<E: Engine>() {
     let output = run::<E>(
         &mut s,
         "var a = project.activeLayer.firstChild.fillColor, b = project.activeLayer.lastChild.fillColor\n\
-         console.log(a.type, a.pattern === b.pattern, a.pattern.tile, a.pattern.item.firstChild.bounds)\n\
+         console.log(a.type, a.pattern === b.pattern, a.pattern.size, a.pattern.item.firstChild.bounds)\n\
          console.log(a.matrix, b.matrix)",
     );
     assert_eq!(
         output,
-        ["pattern true { x: 0, y: 0, width: 40, height: 20 } { x: 5, y: 0, width: 30, height: 20 }", "[[1, 0, 0], [0, 1, 0]] [[1, 0, 3], [0, 1, 0]]",]
+        ["pattern true { width: 40, height: 20 } { x: 5, y: 0, width: 30, height: 20 }", "[[1, 0, 0], [0, 1, 0]] [[1, 0, 3], [0, 1, 0]]",]
     );
 }
 
@@ -780,6 +781,7 @@ fn writes_patterns<E: Engine>() {
     assert_eq!(circle.appearance.fill_paint(), pattern(Affine::IDENTITY));
     let new = s.active().unwrap().doc.pattern("New Pattern").unwrap().clone();
     assert_eq!((new.tile, new.art[0].geometric_bounds().unwrap()), (Rect::new(0.0, 0.0, 5.0, 5.0), Rect::new(0.0, 0.0, 5.0, 5.0)));
+    assert!(new.size_tile_to_art, "without a size, its tile follows its art, as in Paper.js");
     assert!(s.active().unwrap().doc.swatch_name_taken("New Pattern"), "it gets a swatch");
 }
 
@@ -793,7 +795,7 @@ fn writes_changed_patterns<E: Engine>() {
         &mut s,
         "var pattern = project.activeLayer.firstChild.fillColor.pattern\n\
          pattern.item.firstChild.fillColor = 'red'\n\
-         pattern.tile = [0, 0, 80, 40]",
+         pattern.size = [80, 40]",
     );
     let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
     assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)));
@@ -814,8 +816,8 @@ fn changed_patterns_reload<E: Engine>() {
     let mut doc = (*st.doc).clone();
     doc.patterns[0].tile = craft_geom::Rect::new(0.0, 0.0, 50.0, 25.0);
     runtime.bind(&scope, st.uid, Arc::new(doc), st.selection.clone()).unwrap();
-    runtime.execute(&scope, "console.log(pattern === project.activeLayer.firstChild.fillColor.pattern, pattern.tile)").unwrap();
-    assert_eq!(runtime.take_output(), ["true { x: 0, y: 0, width: 50, height: 25 }"]);
+    runtime.execute(&scope, "console.log(pattern === project.activeLayer.firstChild.fillColor.pattern, pattern.size)").unwrap();
+    assert_eq!(runtime.take_output(), ["true { width: 50, height: 25 }"]);
 }
 
 /// The symbol "Box" made of `a`, which becomes its instance, and a second instance at 200, 150.
@@ -978,6 +980,51 @@ fn patterns_sized_to_art_follow_it<E: Engine>() {
     let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
     assert!(pattern.size_tile_to_art);
     assert_eq!(pattern.tile.size(), pattern.art[0].geometric_bounds().unwrap().size());
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.pattern.size = [50, 50]");
+    let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert!(!pattern.size_tile_to_art, "a size of the script's own is the tile's");
+    assert_eq!(pattern.tile.size(), (50.0, 50.0).into());
+}
+
+/// Patterns read with their tiling: their tile type as the pitch and shift of their tiles, their
+/// overlap, and the spacing around their art when their tile follows it.
+fn reads_pattern_tilings<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let options = json!({"name": "Tiles", "tileType": "hexByRow", "overlap": {"h": "right"}});
+    s.execute("pattern.options", &options).unwrap();
+    let script = "var pattern = project.activeLayer.firstChild.fillColor.pattern\n\
+                  console.log(pattern.pitch, pattern.shift, pattern.rightInFront, pattern.bottomInFront, pattern.size, pattern.spacing)";
+    let output = run::<E>(&mut s, script);
+    assert_eq!(output, ["{ width: 1, height: 0.75 } { x: 0.5, y: 0 } true false { width: 40, height: 20 } null"]);
+    s.execute("pattern.options", &json!({"name": "Tiles", "sizeTileToArt": true, "hSpacing": 4})).unwrap();
+    let output = run::<E>(&mut s, script);
+    assert_eq!(output, ["{ width: 1, height: 0.75 } { x: 0.5, y: 0 } true false { width: 30, height: 20 } { width: 4, height: 0 }"]);
+}
+
+/// The tiling a script gives a pattern goes back to it; one VectorCraft has no tile type for
+/// fails, and the pattern stays as it was.
+fn writes_pattern_tilings<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let before = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    run::<E>(
+        &mut s,
+        "var pattern = project.activeLayer.firstChild.fillColor.pattern\n\
+         pattern.shift = [0, 0.25]\n\
+         pattern.bottomInFront = true\n\
+         pattern.spacing = [2, 4]",
+    );
+    let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(after.tile_type, TileType::BrickByColumn { offset: 0.25 });
+    assert!(after.overlap.bottom_in_front && !after.overlap.right_in_front);
+    assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (42.0, 24.0)), "the tile takes the spacing");
+    let st = s.active().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    runtime.execute(&scope, "project.activeLayer.firstChild.fillColor.pattern.pitch = [0.5, 1]").unwrap();
+    assert!(runtime.take_patches().is_err());
 }
 
 /// What a script changes in a symbol's art goes back to it, in the symbol's space: its instances
@@ -1898,6 +1945,16 @@ macro_rules! engine_tests {
             #[test]
             fn patterns_sized_to_art_follow_it() {
                 super::patterns_sized_to_art_follow_it::<$engine>();
+            }
+
+            #[test]
+            fn reads_pattern_tilings() {
+                super::reads_pattern_tilings::<$engine>();
+            }
+
+            #[test]
+            fn writes_pattern_tilings() {
+                super::writes_pattern_tilings::<$engine>();
             }
 
             #[test]

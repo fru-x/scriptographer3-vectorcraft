@@ -308,6 +308,22 @@ fn new_text_takes_the_text_style_and_new_paths_the_current_style() {
     assert!(!path.appearance.stroke().unwrap().paint.is_none(), "the path's stroke");
 }
 
+/// A pattern as the current fill is the document's pattern, which new paths take.
+#[test]
+fn new_paths_take_a_current_pattern_fill() {
+    let mut s = session();
+    let id = s.active().unwrap().doc.layers[0].children().unwrap()[0].id;
+    s.execute("object.pattern.make", &json!({"ids": [id.0], "name": "Tiles", "width": 40, "height": 20, "edit": false})).unwrap();
+    let fill = vectorcraft_color::Paint::Pattern { pattern: "Tiles".into(), xf: craft_geom::Affine::IDENTITY };
+    s.paint.fill = fill.clone();
+    let worker = spawn();
+    send(&s, &worker, Work::Execute("Path.rectangle([0, 0], [10, 10])".into()));
+    assert_eq!(settle(&mut s, &worker), None);
+    let st = s.active().unwrap();
+    let path = st.doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!(path.appearance.fill().map(|f| f.paint.clone()), Some(fill));
+}
+
 /// A font a script adds is in the app's font database once its turn is done, for the document's
 /// text, as it is in the script's canvases.
 #[test]
