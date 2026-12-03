@@ -301,6 +301,53 @@ fn an_endless_script_goes_on_alone_until_stopped() {
     assert!(!app.scripts.is_running());
 }
 
+/// Stop Running Scripts with nothing running changes nothing: the console's project keeps its
+/// globals for the next thing typed.
+#[test]
+fn stop_with_nothing_running_keeps_the_console() {
+    let (mut app, _) = app();
+    let ctx = egui::Context::default();
+    // The console's first line starts the script engine, which takes longer than its wait: frames
+    // finish it.
+    let settle = |app: &mut VectorcraftApp| {
+        for i in 0..200 {
+            crate::scripts::frame(app, &ctx, 1.0 + i as f64 * 0.05);
+            if !app.scripts.is_running() {
+                break;
+            }
+        }
+    };
+    app.run("ui.scriptographerEvaluate", json!({ "code": "globalThis.keepMe = 42" })).unwrap();
+    settle(&mut app);
+
+    let stopped = app.run("ui.scriptographerStop", json!({})).unwrap();
+    assert_eq!(stopped["stopped"], 0, "nothing runs");
+    app.run("ui.scriptographerEvaluate", json!({ "code": "console.log(typeof keepMe)" })).unwrap();
+    settle(&mut app);
+    assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("number"));
+}
+
+/// Code typed in the console goes on from one line to the next: what a line declares stays for
+/// the next.
+#[test]
+fn the_console_keeps_what_a_line_declares() {
+    let (mut app, _) = app();
+    let ctx = egui::Context::default();
+    let settle = |app: &mut VectorcraftApp| {
+        for i in 0..200 {
+            crate::scripts::frame(app, &ctx, 1.0 + i as f64 * 0.05);
+            if !app.scripts.is_running() {
+                break;
+            }
+        }
+    };
+    app.run("ui.scriptographerEvaluate", json!({ "code": "var answer = 6 * 7" })).unwrap();
+    settle(&mut app);
+    app.run("ui.scriptographerEvaluate", json!({ "code": "console.log(answer)" })).unwrap();
+    settle(&mut app);
+    assert_eq!(app.scripts.log().last().map(|l| l.text.as_str()), Some("42"));
+}
+
 /// Scripts whose frames hang hold up a frame for at most one wait between them, and the frames
 /// after it not at all: the app goes on while they work.
 #[test]
@@ -1045,6 +1092,22 @@ fn init_scripts_are_found_among_the_entries_the_panel_lists() {
     crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
     let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
     assert!(log.contains(&"first") && !log.contains(&"past them"), "{log:?}");
+}
+
+/// Hidden files use none of the entries the panel lists, so a folder full of them doesn't keep the
+/// `__init__` scripts after them from running.
+#[test]
+fn hidden_files_use_none_of_the_panels_entries() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-hidden-many");
+    for i in 0..crate::scripts::MAX_ENTRIES {
+        std::fs::write(folder.0.join(format!(".hidden{i:05}")), "").unwrap();
+    }
+    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Many")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"ready"), "{log:?}");
 }
 
 /// `script.preferences` keeps what a script puts there for its next run, as in Scriptographer:
@@ -2022,19 +2085,24 @@ fn launch_sets_up_the_examples_and_my_scripts() {
     assert_ne!(std::fs::read_to_string(&tree).unwrap(), "// changed", "written again for other examples");
 }
 
-/// New scripts and folders don't go in the Examples: with one of them selected, they go in the
-/// first folder shown that isn't sealed.
+/// New scripts and folders asked for in the Examples say the folder is sealed, rather than going
+/// in another folder without a word; without a folder they go in the first one shown that isn't.
 #[test]
-fn new_scripts_go_elsewhere_than_the_examples() {
+fn new_scripts_in_the_examples_say_the_folder_is_sealed() {
     let (mut app, _) = app();
     let temp = TempFolder::new("sealed");
     let (examples, mine) = (temp.0.join("Examples"), temp.0.join("Mine"));
     crate::scripts::set_up_script_folders(&mut app, &examples, Some(&mine));
     let inside = examples.join("Tools").to_string_lossy().into_owned();
-    let made = app.run("ui.scriptographerNewScript", json!({ "folder": inside, "name": "New.js" })).unwrap();
-    assert_eq!(made["path"], json!(mine.join("New.js").to_string_lossy()));
-    app.run("ui.scriptographerNewFolder", json!({ "folder": inside, "name": "Sub" })).unwrap();
-    assert!(mine.join("Sub").is_dir() && !examples.join("Tools").join("Sub").exists());
+    let refused = app.run("ui.scriptographerNewScript", json!({ "folder": inside, "name": "New.js" }));
+    assert!(refused.is_err(), "it says why: {refused:?}");
+    assert!(!examples.join("Tools").join("New.js").exists(), "nothing in the Examples");
+    assert!(!mine.join("New.js").exists(), "and nothing elsewhere without a word");
+    let refused = app.run("ui.scriptographerNewFolder", json!({ "folder": examples.to_string_lossy(), "name": "Sub" }));
+    assert!(refused.is_err(), "the folder too: {refused:?}");
+    assert!(!examples.join("Sub").exists());
+    let made = app.run("ui.scriptographerNewScript", json!({ "name": "New.js" })).unwrap();
+    assert_eq!(made["path"], json!(mine.join("New.js").to_string_lossy()), "no folder: the first one shown that isn't sealed");
 }
 
 /// A folder already listed at the Examples' path is the Examples: the app seals it instead of

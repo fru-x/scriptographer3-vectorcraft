@@ -300,6 +300,15 @@ impl Scripts {
         }
     }
 
+    /// Whether any script runs: one in `running`, or the console's own, when it has work or goes on
+    /// by itself.
+    fn any_running(&self) -> bool {
+        !self.running.is_empty()
+            || self.console.as_ref().is_some_and(|s| {
+                s.busy.is_some() || !s.queued.is_empty() || s.wake.is_some() || s.effects || s.tool || s.open || s.listening || s.overlay.is_some()
+            })
+    }
+
     /// Makes the app's own tools active again: the canvas no longer sends pointer events to the
     /// tool script, which stays assigned to the Scriptographer Tool.
     pub fn deselect_tool(&mut self) {
@@ -392,7 +401,8 @@ fn list(folder: &Path, depth: usize, count: &mut usize) -> Vec<Entry> {
 }
 
 /// The `__init__` scripts in `folder` and the folders in it, sorted by name, among the first
-/// [`MAX_ENTRIES`] entries, as the panel lists them.
+/// [`MAX_ENTRIES`] entries, as the panel lists them. The `__init__` scripts and what the panel
+/// hides use none of those entries.
 fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -401,19 +411,27 @@ fn init_scripts(folder: &Path, depth: usize, count: &mut usize) -> Vec<PathBuf> 
     paths.sort();
     let mut found = Vec::new();
     for path in paths {
+        // The `__init__` scripts run by themselves and the panel hides them, so they use none of
+        // the entries it lists.
+        if path.is_file()
+            && path.file_stem().is_some_and(|stem| stem == "__init__")
+            && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        {
+            found.push(path);
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Hidden files and folders use none of the panel's entries either: nothing runs from what
+        // the panel can't show, and what it hides doesn't keep it from showing what comes after.
+        if name.starts_with('.') || name.starts_with("__") {
+            continue;
+        }
         if *count >= MAX_ENTRIES {
             break;
         }
         *count += 1;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // A folder the panel hides holds no init scripts either: nothing runs from what the panel
-        // can't show.
-        if path.is_dir() && !name.starts_with('.') && !name.starts_with("__") && depth < MAX_DEPTH {
+        if path.is_dir() && depth < MAX_DEPTH {
             found.extend(init_scripts(&path, depth + 1, count));
-        } else if path.file_stem().is_some_and(|stem| stem == "__init__")
-            && path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
-        {
-            found.push(path);
         }
     }
     found
@@ -564,7 +582,7 @@ pub(crate) fn evaluate(app: &mut VectorcraftApp, p: &Value) -> Result<Value, Str
     };
     app.scripts.push_log(format!("> {code}"), false);
     let before = app.session.doc().map_err(|e| e.to_string())?.doc.clone();
-    console.queued.push_back(Work::Execute(code));
+    console.queued.push_back(Work::Console(code));
     let result = execute(app, &mut console, RUN_WAIT);
     let changed = !Arc::ptr_eq(&before, &app.session.doc().map_err(|e| e.to_string())?.doc);
     app.scripts.console = Some(console);
@@ -574,6 +592,11 @@ pub(crate) fn evaluate(app: &mut VectorcraftApp, p: &Value) -> Result<Value, Str
 
 /// `ui.scriptographerStop`: stop every running script, and the console's `onFrame` and intervals.
 pub(crate) fn stop(app: &mut VectorcraftApp) -> Result<Value, String> {
+    // Nothing runs: the console's project, the Scriptographer Tool and any script dialog stay as
+    // they are, as pressing Stop changes nothing when nothing runs.
+    if !app.scripts.any_running() {
+        return Ok(json!({ "stopped": 0 }));
+    }
     notify(app, "onStop");
     let stopped = app.scripts.running.len();
     app.scripts.running.clear();
@@ -906,6 +929,7 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, now: f64, work: Work) ->
     };
     script.busy = Some(match &work {
         Work::Execute(_) => Kind::Execute,
+        Work::Console(_) => Kind::Execute,
         Work::Frame => Kind::Frame,
         Work::Key(..) | Work::DocumentKey(_) => Kind::Key,
         Work::Palette(..) => Kind::Palette,
@@ -1761,15 +1785,18 @@ fn script_path(path: PathBuf) -> Result<PathBuf, String> {
     }
 }
 
-/// `p`'s `folder`, else the first scripts folder the panel shows; not one in a sealed folder (the
-/// Examples), whose scripts and folders go in the first shown folder that isn't.
+/// `p`'s `folder`, else the first scripts folder the panel shows. The Examples are sealed (the app
+/// rewrites them when its own change): a script or folder asked for there says so, rather than
+/// going in another folder without a word.
 fn target_folder(app: &VectorcraftApp, p: &Value) -> Result<PathBuf, String> {
     let folders = &app.ui.scriptographer_folders;
-    let is_sealed = |path: &Path| folders.iter().any(|f| f.sealed && path.starts_with(&f.path));
-    match p.get("folder").and_then(Value::as_str).map(PathBuf::from) {
-        Some(folder) if !is_sealed(&folder) => Ok(folder),
-        _ => folders.iter().find(|f| f.visible && !f.sealed).map(|f| PathBuf::from(&f.path)).ok_or_else(|| "choose a scripts folder first".into()),
+    if let Some(folder) = p.get("folder").and_then(Value::as_str).map(PathBuf::from) {
+        if let Some(sealed) = folders.iter().find(|f| f.sealed && folder.starts_with(&f.path)) {
+            return Err(format!("{}: the {} folder is sealed; choose another scripts folder", folder.display(), sealed.name));
+        }
+        return Ok(folder);
     }
+    folders.iter().find(|f| f.visible && !f.sealed).map(|f| PathBuf::from(&f.path)).ok_or_else(|| "choose a scripts folder first".into())
 }
 
 /// Sets up the scripts folders at launch: writes the Examples to `examples`, the app's folder for

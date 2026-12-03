@@ -40,6 +40,8 @@ pub type Pointer = (MouseEvent, (f64, f64), Modifiers, f64);
 pub enum Work {
     /// Runs PaperScript.
     Execute(String),
+    /// Runs a line typed in the console, whose declarations stay for the next line.
+    Console(String),
     /// Runs the timers due: its `onFrame` and intervals.
     Frame,
     /// Pointer events for the script's tool: a frame's, in one go.
@@ -183,6 +185,7 @@ impl<E: Engine> Script<E> {
         let mut prevented = None;
         let result = match work {
             Work::Execute(source) => self.runtime.execute(&self.scope, &source),
+            Work::Console(source) => self.runtime.execute_console(&self.scope, &source),
             Work::Frame => self.runtime.run_timers(now),
             Work::Mouse(events) => events
                 .into_iter()
