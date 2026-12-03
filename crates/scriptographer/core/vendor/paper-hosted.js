@@ -9,7 +9,7 @@
  *
  * All rights reserved.
  *
- * Date: Tue Dec 1 11:14:32 2026 +0100
+ * Date: Wed Dec 2 00:22:58 2026 +0100
  *
  ***
  *
@@ -12173,7 +12173,9 @@ var paper = (function() {
 		* describes an item of the same class or a parent class of the item, the
 		* data is imported into the item itself. If not, the imported item is added
 		* to this item's {@link Item#children} list. Note that not all type of
-		* items can have children.
+		* items can have children. In hosted projects, references to the
+		* definitions of the host import as these definitions, see
+		* {@link Project#host}.
 		*
 		* @param json the JSON data to import from
 		*/
@@ -12192,7 +12194,8 @@ var paper = (function() {
 				for (const key in fields) if (!(key in props) && !equals(self[key], other[key])) defaults[key] = other[key];
 				this.set(defaults);
 			}
-			const res = importJSON(data, this);
+			const hosting = this._project._hosting;
+			const res = importJSON(data, this, hosting && ((key) => hosting.getDefinition(key)));
 			return res !== this ? this.addChild(res) : res;
 		}
 		/**
@@ -14926,6 +14929,7 @@ var paper = (function() {
 //#endregion
 //#region src/style/PatternDefinition.ts
 	const levelsPerOctave = 4;
+	const maxDenominator = 24;
 	/**
 	* A pattern definition repeats an item as the tile of pattern colors, which
 	* fill and stroke items with it, see {@link Color#pattern}: a {@link Raster}
@@ -14941,13 +14945,13 @@ var paper = (function() {
 	*     fillColor: 'red'
 	* });
 	*
-	* // Repeat the dot every 10 points, with a gap of 2 points between the
-	* // tiles of the stroke's pattern:
+	* // Repeat the dot every 10 points, and every 12 points in the stroke's
+	* // pattern, with 2 points of spacing:
 	* var pattern = new PatternDefinition(dot, {
-	*     tile: new Rectangle(0, 0, 10, 10)
+	*     size: [10, 10]
 	* });
 	* var spaced = new PatternDefinition(dot.clone(), {
-	*     tile: new Rectangle(0, 0, 10, 10),
+	*     size: [10, 10],
 	*     spacing: 2
 	* });
 	*
@@ -14966,18 +14970,30 @@ var paper = (function() {
 		static {
 			registerClasses$1({ PatternDefinition: this });
 		}
-		_tile = null;
-		#spacing = new Size();
+		#size = null;
+		#spacing = null;
+		#pitch = new Size(1, 1);
+		#shift = new Point();
+		#rightInFront = false;
+		#bottomInFront = false;
 		#canvases = {};
 		/**
 		* Creates a pattern definition.
 		*
 		* @param item the item to repeat, which is removed from the scene graph and
 		*     becomes the pattern's tile content
-		* @param options the tile, spacing and name of the pattern
-		* @option [options.tile] {Rectangle} the rectangle that is repeated, the
-		*     bounds of the item by default
-		* @option [options.spacing=0] {Size} the gap between the tiles
+		* @param options the tiles, their arrangement and the name of the pattern
+		* @option [options.size] {Size} the size of the tiles without their spacing,
+		*     that of the item's bounds by default
+		* @option [options.spacing] {Size} the gap between the tiles
+		* @option [options.pitch=[1, 1]] {Size} the distance between the columns and
+		*     between the rows, in tiles
+		* @option [options.shift=[0, 0]] {Point} the shift of each row or of each
+		*     column, in tiles
+		* @option [options.rightInFront=false] {Boolean} whether the tiles on the
+		*     right lie over those on their left
+		* @option [options.bottomInFront=false] {Boolean} whether the rows lie over
+		*     the rows above them
 		* @option [options.name] {String} the name of the pattern
 		*/
 		constructor(item, options) {
@@ -14988,40 +15004,115 @@ var paper = (function() {
 		_serializeDefinition(options, dictionary) {
 			return dictionary.add(this, () => {
 				const json = [this._item];
-				const props = {};
-				if (this._tile) props.tile = this._tile;
-				if (!this.#spacing.isZero()) props.spacing = this.#spacing;
+				const defaults = new PatternDefinition()._getOptions();
+				const props = Object.fromEntries(Object.entries(this._getOptions()).filter(([key, value]) => !equals(value, defaults[key])));
 				if (this._name) props.name = this._name;
 				if (Object.keys(props).length) json.push(props);
 				return serialize(json, options, false, dictionary);
 			});
+		}
+		_getOptions() {
+			return {
+				size: this.#size,
+				spacing: this.#spacing,
+				pitch: this.#pitch,
+				shift: this.#shift,
+				rightInFront: this.#rightInFront,
+				bottomInFront: this.#bottomInFront
+			};
 		}
 		_changed(flags) {
 			super._changed(flags);
 			if (flags & ChangeFlag.APPEARANCE) this.#canvases = {};
 		}
 		/**
-		* The rectangle that is repeated, in the coordinates of the pattern's item.
+		* The size of the tiles, without their {@link #spacing}. The item isn't
+		* clipped by its tile: parts that reach beyond it lie over the tiles around
+		* it, see {@link #rightInFront} and {@link #bottomInFront}.
 		*
-		* @default the bounds of the pattern's item
+		* @default the size of the bounds of the pattern's item
 		*/
-		get tile() {
-			return this._tile ?? this._item.bounds;
+		get size() {
+			return this.#size ?? this._item.bounds.size;
 		}
-		set tile(tile) {
-			this._tile = tile == null ? null : new Rectangle(tile);
+		set size(size) {
+			this.#size = size == null ? null : new Size(size);
 			this._changed(Change.STYLE);
 		}
 		/**
-		* The gap between the tiles, horizontally and vertically.
+		* The gap between the tiles, horizontally and vertically, e.g. to leave
+		* space around the item while the tiles follow its size. Negative values
+		* move the tiles into each other.
 		*
-		* @default 0
+		* @default null
 		*/
 		get spacing() {
 			return this.#spacing;
 		}
 		set spacing(spacing) {
-			this.#spacing = new Size(spacing);
+			this.#spacing = spacing == null ? null : new Size(spacing);
+			this._changed(Change.STYLE);
+		}
+		/**
+		* The distance between the columns and between the rows of tiles, in tiles
+		* with their spacing, e.g. `[0.75, 1]` for the columns of hexagons, which
+		* lie a quarter into each other.
+		*
+		* @default [1, 1]
+		*/
+		get pitch() {
+			return this.#pitch;
+		}
+		set pitch(pitch) {
+			this.#pitch = new Size(pitch);
+			this._changed(Change.STYLE);
+		}
+		/**
+		* The shift of each row of tiles against the row above it, as `x`, or of
+		* each column against the column to its left, as `y`, in tiles with their
+		* spacing, e.g. `[0.5, 0]` for the rows of a brick wall, and `[0, 0.5]`
+		* for the columns of hexagons. Only rows or columns can be shifted, not
+		* both. Shifts are taken to the closest fractions of the distance between
+		* the columns or rows, with denominators of up to 24.
+		*
+		* @default [0, 0]
+		*/
+		get shift() {
+			return this.#shift;
+		}
+		set shift(shift) {
+			const point = new Point(shift);
+			if (point.x && point.y) throw new Error(`Invalid shift: '${point}', rows and columns can't both be shifted.`);
+			this.#shift = point;
+			this._changed(Change.STYLE);
+		}
+		/**
+		* Specifies whether the tiles on the right lie over the tiles on their left
+		* where the item reaches beyond its tile, or below them. Tiles are drawn row
+		* by row, and the tiles that columns shift down by less than a row, as
+		* hexagons do, stay in the row of their height.
+		*
+		* @default false
+		*/
+		get rightInFront() {
+			return this.#rightInFront;
+		}
+		set rightInFront(rightInFront) {
+			this.#rightInFront = rightInFront;
+			this._changed(Change.STYLE);
+		}
+		/**
+		* Specifies whether the rows of tiles lie over the rows above them where
+		* the item reaches beyond its tile, or below them, see
+		* {@link #rightInFront}.
+		*
+		* @default false
+		*/
+		get bottomInFront() {
+			return this.#bottomInFront;
+		}
+		set bottomInFront(bottomInFront) {
+			this.#bottomInFront = bottomInFront;
 			this._changed(Change.STYLE);
 		}
 		/**
@@ -15029,8 +15120,7 @@ var paper = (function() {
 		*/
 		clone() {
 			return new PatternDefinition(this._item.clone(false), {
-				tile: this._tile,
-				spacing: this.#spacing,
+				...this._getOptions(),
 				name: this._name
 			});
 		}
@@ -15041,36 +15131,36 @@ var paper = (function() {
 		* @return {@true if they are equal}
 		*/
 		equals(pattern) {
-			return pattern === this || pattern instanceof PatternDefinition && this._item.equals(pattern._item) && equals(this._tile, pattern._tile) && this.#spacing.equals(pattern.#spacing);
+			return pattern === this || pattern instanceof PatternDefinition && this._item.equals(pattern._item) && equals(this._getOptions(), pattern._getOptions());
 		}
 		_toCanvasStyle(ctx, matrix) {
 			const transform = ctx.getTransform();
 			const device = new Matrix(transform.a, transform.b, transform.c, transform.d, 0, 0).append(matrix);
 			const scale = Math.max(Math.sqrt(device.a * device.a + device.b * device.b), Math.sqrt(device.c * device.c + device.d * device.d));
 			const level = Math.ceil(Math.log(scale) / Math.LN2 * levelsPerOctave - EPSILON);
-			const { tile } = this;
-			const cell = tile.size.add(this.#spacing);
-			const size = cell.multiply(Math.pow(2, level / levelsPerOctave)).ceil();
-			if (!(size.width > 0 && size.height > 0)) return "rgba(0,0,0,0)";
+			const repeat = this._getRepeat();
+			if (!repeat) return "rgba(0,0,0,0)";
+			const { bounds } = repeat;
+			const size = bounds.size.multiply(Math.pow(2, level / levelsPerOctave)).ceil();
 			let canvas = this.#canvases[level];
 			if (!canvas) {
 				const OffscreenCanvas = getWindow()?.OffscreenCanvas;
 				canvas = this.#canvases[level] = OffscreenCanvas ? new OffscreenCanvas(size.width, size.height) : getCanvas(size);
 				const tileCtx = canvas.getContext("2d");
-				const tileMatrix = new Matrix().scale(size.divide(cell)).translate(tile.point.negate());
-				tileMatrix.applyToContext(tileCtx);
-				if (!this.#spacing.isZero()) {
-					tileCtx.beginPath();
-					tileCtx.rect(tile.x, tile.y, tile.width, tile.height);
-					tileCtx.clip();
+				const tileMatrix = new Matrix().scale(size.divide(bounds.size)).translate(bounds.point.negate());
+				for (const offset of this._getOffsets(bounds)) {
+					const matrix = tileMatrix.appended(new Matrix().translate(offset));
+					tileCtx.save();
+					matrix.applyToContext(tileCtx);
+					drawItem(this._item, tileCtx, {
+						matrices: [matrix],
+						updateMatrix: false
+					});
+					tileCtx.restore();
 				}
-				drawItem(this._item, tileCtx, {
-					matrices: [tileMatrix],
-					updateMatrix: false
-				});
 			}
 			const pattern = ctx.createPattern(canvas, "repeat");
-			const placement = matrix.appended(new Matrix().translate(tile.point).scale(cell.divide(size)));
+			const placement = matrix.appended(new Matrix().translate(bounds.point).scale(bounds.size.divide(size)));
 			transform.a = placement.a;
 			transform.b = placement.b;
 			transform.c = placement.c;
@@ -15080,25 +15170,42 @@ var paper = (function() {
 			pattern.setTransform(transform);
 			return pattern;
 		}
+		_getRepeat() {
+			const { size, spacing } = this;
+			const { width, height } = (spacing ? size.add(spacing) : size).multiply(this.#pitch);
+			if (!(width > 0 && height > 0)) return null;
+			const [rowShift, rows] = getFraction(this.#shift.x / this.#pitch.width);
+			const [columnShift, columns] = getFraction(this.#shift.y / this.#pitch.height);
+			return {
+				bounds: new Rectangle(0, 0, width * columns, height * rows),
+				matrix: new Matrix(width, height * columnShift / columns, width * rowShift / rows, height, 0, 0)
+			};
+		}
+		_getOffsets(rect) {
+			const offsets = [];
+			const repeat = this._getRepeat();
+			const bounds = this._item.previewBounds;
+			if (repeat && !bounds.isEmpty()) {
+				const { matrix } = repeat;
+				const area = new Rectangle(rect.topLeft.subtract(bounds.bottomRight).add(GEOMETRIC_EPSILON), rect.bottomRight.subtract(bounds.topLeft).subtract(GEOMETRIC_EPSILON));
+				const range = matrix.inverted()._transformBounds(area);
+				const { floor, ceil } = Math;
+				for (let y = floor(range.top); y <= ceil(range.bottom); y++) for (let x = floor(range.left); x <= ceil(range.right); x++) {
+					const offset = matrix._transformPoint(new Point(x, y));
+					if (area.contains(offset)) offsets.push(offset);
+				}
+				const getRow = (offset) => floor(offset.y / matrix.d + GEOMETRIC_EPSILON);
+				const rowOrder = this.#bottomInFront ? 1 : -1;
+				const columnOrder = this.#rightInFront ? 1 : -1;
+				offsets.sort((a, b) => (getRow(a) - getRow(b)) * rowOrder || (a.x - b.x) * columnOrder);
+			}
+			return offsets;
+		}
 		_getTiles(bounds, matrix) {
-			const { tile } = this;
-			const cell = tile.size.add(this.#spacing);
 			const inverse = matrix.inverted();
 			const tiles = new Group({ insert: false });
-			if (inverse && cell.width > 0 && cell.height > 0) {
-				const item = this._item.clone(false);
-				const copy = tile.contains(item.strokeBounds) ? item : new Group({
-					children: [Path.rectangle(tile), item],
-					clipped: true,
-					insert: false
-				});
-				const area = inverse._transformBounds(bounds);
-				const { floor, ceil } = Math;
-				const x0 = floor((area.left - tile.x) / cell.width);
-				const x1 = ceil((area.right - tile.x) / cell.width);
-				const y0 = floor((area.top - tile.y) / cell.height);
-				const y1 = ceil((area.bottom - tile.y) / cell.height);
-				for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) tiles.addChild(copy.clone(false).translate(x * cell.width, y * cell.height));
+			if (inverse) {
+				for (const offset of this._getOffsets(inverse._transformBounds(bounds))) tiles.addChild(this._item.clone(false).translate(offset));
 				tiles.transform(matrix);
 			}
 			return tiles;
@@ -15113,6 +15220,19 @@ var paper = (function() {
 			return pattern instanceof PatternDefinition ? pattern : new PatternDefinition(pattern);
 		}
 	};
+	function getFraction(value) {
+		let fraction = [0, 1];
+		let closest = Infinity;
+		for (let denominator = 1; denominator <= maxDenominator; denominator++) {
+			const numerator = Math.round(value * denominator);
+			const distance = Math.abs(value - numerator / denominator);
+			if (distance < closest - 1e-12) {
+				fraction = [numerator, denominator];
+				closest = distance;
+			}
+		}
+		return fraction;
+	}
 
 //#endregion
 //#region src/item/HitResult.ts
@@ -16277,7 +16397,9 @@ var paper = (function() {
 		/**
 		* Imports (deserializes) the stored JSON data into the project.
 		* Note that the project is not cleared first. You can call
-		* {@link Project#clear()} to do so.
+		* {@link Project#clear()} to do so. In hosted projects, references to the
+		* definitions of the host, as `['@pattern/Dots']`, import as these
+		* definitions, see {@link #host}.
 		*
 		* @param json the JSON data to import from
 		* @return the imported item
@@ -16285,7 +16407,8 @@ var paper = (function() {
 		importJSON(json) {
 			this.activate();
 			const layer = this._activeLayer;
-			return importJSON(json, layer?.isEmpty() ? layer : null);
+			const hosting = this._hosting;
+			return importJSON(json, layer?.isEmpty() ? layer : null, hosting && ((key) => hosting.getDefinition(key)));
 		}
 		/**
 		* Exports the project with all its layers and child items as an SVG DOM,
@@ -27327,8 +27450,7 @@ var paper = (function() {
 		let patternNode = getDefinition$1(color, "pattern", options);
 		if (!patternNode) {
 			const { pattern } = color;
-			const { _item: item, tile, spacing } = pattern;
-			const cell = new Rectangle(tile.point, tile.size.add(spacing));
+			const cell = pattern._getRepeat()?.bounds ?? new Rectangle();
 			const { transform } = getTransform(color.matrix, options);
 			const attrs = {
 				x: cell.x,
@@ -27338,22 +27460,15 @@ var paper = (function() {
 				viewBox: options.formatter.rectangle(cell),
 				patternUnits: "userSpaceOnUse"
 			};
-			let content = exportSVG(item, options);
 			if (transform) attrs.patternTransform = transform;
 			patternNode = createSvgElement("pattern", attrs, options.formatter);
-			if (!spacing.isZero() && !tile.contains(item.strokeBounds)) {
-				const rect = Shape.rectangle({
-					rectangle: tile,
-					insert: false
-				});
-				const clip = exportClip(rect, options);
-				const group = createSvgElement("g");
-				setDefinition(rect, clip, "clip", options);
-				group.setAttribute("clip-path", `url(#${clip.id})`);
-				group.appendChild(content);
-				content = group;
+			const content = exportSVG(pattern._item, options);
+			for (const offset of pattern._getOffsets(cell)) if (offset.isZero()) patternNode.appendChild(content);
+			else {
+				const group = createSvgElement("g", getTransform(new Matrix().translate(offset), options), options.formatter);
+				group.appendChild(content.cloneNode(true));
+				patternNode.appendChild(group);
 			}
-			patternNode.appendChild(content);
 			setDefinition(color, patternNode, "pattern", options);
 		}
 		options.elementMatrix = matrix;
@@ -27763,7 +27878,12 @@ var paper = (function() {
 			matrix.scale(tile.size.divide(rect.size)).translate(rect.point.negate());
 		}
 		item.transform(matrix);
-		applyAttributes(new Color(new PatternDefinition(item, { tile })), node, options);
+		const content = tile.contains(item.strokeBounds) ? item : new Group({
+			children: [Path.rectangle(tile), item],
+			clipped: true,
+			insert: false
+		});
+		applyAttributes(new Color(new PatternDefinition(content, { size: tile.size })), node, options);
 		return null;
 	}
 	const importers = {
@@ -28588,10 +28708,7 @@ var paper = (function() {
 			const loaded = json ? this.importJSON(json) : new definition.constructor(new Group({ insert: false }));
 			definition._setItem(loaded._item);
 			definition._name = loaded._name;
-			if (definition instanceof PatternDefinition) {
-				definition.tile = loaded._tile;
-				definition.spacing = loaded.spacing;
-			}
+			if (definition instanceof PatternDefinition) definition.set(loaded._getOptions());
 		}
 		getItemByKey(key) {
 			const { itemsByKey } = this;

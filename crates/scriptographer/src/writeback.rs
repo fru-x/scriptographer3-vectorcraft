@@ -12,6 +12,7 @@ use std::sync::Arc;
 use craft_geom::{Affine, Anchor, AnchorKind, FillRule, PathData, Point, SubPath};
 use serde_json::{Map, Value as Json, json};
 use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_doc::pattern::{Overlap, PatternDef, TileType};
 use vectorcraft_doc::{
     Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
 };
@@ -249,8 +250,7 @@ fn create<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -
 
 /// The patch's `patterns` and `symbols` for `definitions`, all with their keys. Their art goes in
 /// whole, as Paper.js has it. Paper.js places a pattern's art by the colour's matrix alone, and
-/// VectorCraft from the tile's origin, so the art moves by the origin of the document's tile, and
-/// only a tile of a new size is sent.
+/// VectorCraft from the tile's origin, so the art moves by the origin of the document's tile.
 fn written_definitions<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
     let (mut patterns, mut symbols) = (Vec::new(), Vec::new());
     for definition in definitions {
@@ -260,10 +260,8 @@ fn written_definitions<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definit
         if let Some(name) = key.strip_prefix("symbol/") {
             symbols.push(json!({ "name": name, "art": node_json(&new_node(&json)?)? }));
         } else if let Some(name) = key.strip_prefix("pattern/") {
-            let tile = object(call, definition, "tile")?;
-            let size = [number(call.get(&tile, "width")?), number(call.get(&tile, "height")?)];
-            let existing = doc.pattern(name).map(|p| p.tile);
-            let origin = existing.map_or(Point::ZERO, |tile| tile.origin());
+            let existing = doc.pattern(name);
+            let origin = existing.map_or(Point::ZERO, |pattern| pattern.tile.origin());
             let to_doc = Affine::translate(origin.to_vec2());
             // A group holds the art, as the document's patterns have it:
             let art = match json.get(0).and_then(Json::as_str) {
@@ -278,14 +276,71 @@ fn written_definitions<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definit
                     node_json(&node)
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
-            let mut entry = json!({ "name": name, "art": art });
-            if existing.is_none_or(|tile| !is_close(&json!([tile.width(), tile.height()]), &json!(size))) {
-                entry["tile"] = json!([origin.x, origin.y, size[0], size[1]]);
-            }
-            patterns.push(entry);
+            let mut entry = written_tiling(call, definition, existing, origin)?;
+            entry.insert("name".into(), json!(name));
+            entry.insert("art".into(), json!(art));
+            patterns.push(Json::Object(entry));
         }
     }
     Ok((patterns, symbols))
+}
+
+/// A pattern's tiling as a patch gives it: its tile type, overlap, and the tile at `origin`, or
+/// the spacing around the art for a tile sized to it, the size Paper.js gives a tile without one.
+fn written_tiling<H: Clone>(
+    call: &mut dyn Call<H>,
+    definition: &H,
+    existing: Option<&PatternDef>,
+    origin: Point,
+) -> Result<Map<String, Json>, Error> {
+    let pair = |call: &mut dyn Call<H>, object: &H, name: &str, [x, y]: [&str; 2]| -> Result<[f64; 2], Error> {
+        Ok(match call.get(object, name)? {
+            Value::Js(pair) => [number(call.get(&pair, x)?), number(call.get(&pair, y)?)],
+            _ => [0.0, 0.0],
+        })
+    };
+    let size = pair(call, definition, "size", ["width", "height"])?;
+    let spacing = pair(call, definition, "spacing", ["width", "height"])?;
+    let pitch = pair(call, definition, "pitch", ["width", "height"])?;
+    let shift = pair(call, definition, "shift", ["x", "y"])?;
+    let item = object(call, definition, "item")?;
+    let bounds = pair(call, &item, "bounds", ["width", "height"])?;
+    let tile_type = tile_type(pitch, shift)
+        .ok_or_else(|| Error::Script(format!("VectorCraft patterns don't tile with the pitch {pitch:?} and the shift {shift:?}")))?;
+    let overlap = Overlap {
+        right_in_front: matches!(call.get(definition, "rightInFront")?, Value::Bool(true)),
+        bottom_in_front: matches!(call.get(definition, "bottomInFront")?, Value::Bool(true)),
+    };
+    // A pattern sized to its art stays so while its size is the art's, and a new one is so unless
+    // the script sized it:
+    let is_sized_to_art = is_close(&json!(size), &json!(bounds)) && existing.is_none_or(|pattern| pattern.size_tile_to_art);
+    let mut json = Map::new();
+    json.insert("tileType".into(), json!(tile_type));
+    json.insert("overlap".into(), json!(overlap));
+    json.insert("sizeTileToArt".into(), json!(is_sized_to_art));
+    if is_sized_to_art {
+        json.insert("hSpacing".into(), json!(spacing[0]));
+        json.insert("vSpacing".into(), json!(spacing[1]));
+    } else {
+        json.insert("tile".into(), json!([origin.x, origin.y, size[0] + spacing[0], size[1] + spacing[1]]));
+    }
+    Ok(json)
+}
+
+/// The tile type of Paper.js's pitch and shift of tiles, as [`tiling`](crate::host::tiling) gives
+/// them; none for those VectorCraft has no tile type for.
+fn tile_type(pitch: [f64; 2], shift: [f64; 2]) -> Option<TileType> {
+    let is = |a: [f64; 2], b: [f64; 2]| is_close(&json!(a), &json!(b));
+    let is_grid = is(pitch, [1.0, 1.0]);
+    Some(match shift {
+        [0.0, 0.0] if is_grid => TileType::Grid,
+        [offset, 0.0] if is_grid => TileType::BrickByRow { offset },
+        [0.0, offset] if is_grid => TileType::BrickByColumn { offset },
+        _ => [TileType::HexByColumn, TileType::HexByRow].into_iter().find(|&hex| {
+            let (hex_pitch, hex_shift) = crate::host::tiling(hex);
+            is(pitch, hex_pitch) && is(shift, hex_shift)
+        })?,
+    })
 }
 
 /// The new items of a patch: each one an insert, in its parent's place, the parents first.
