@@ -626,13 +626,13 @@ impl<E: Engine> Runtime<E> {
     }
 
     /// Sets the current styles of `scope`'s project, `project.currentStyle` and
-    /// `project.currentTextStyle`: `styles` as the host makes them, Paper.js JSON by name.
+    /// `project.currentTextStyle`: `styles` as the host makes them, Paper.js JSON by name, which
+    /// refers to the host's definitions by key.
     pub fn set_current_style(&mut self, scope: &Scope<E::Handle>, styles: &serde_json::Value) -> Result<(), Error> {
         self.engine.with_call(|call| {
-            let globals = dialog::globals(call)?;
             let project = object(call, &scope.0, "project")?;
             for (name, style) in styles.as_object().into_iter().flatten() {
-                let style = dialog::from_json(call, &globals, style)?;
+                let style = method(call, &project, "importJSON", &[Value::String(style.to_string())])?;
                 call.set(&project, name, &style)?;
             }
             Ok(())
