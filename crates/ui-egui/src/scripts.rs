@@ -423,10 +423,10 @@ impl ToolCache {
     /// build, which has no filesystem, is read every time, as it was before.
     fn tool(&mut self, path: &Path) -> bool {
         let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-        if let Some((modified, len)) = stamp {
-            if let Some(cached) = self.tools.get(path).filter(|c| c.stamp == (modified, len)) {
-                return cached.tool;
-            }
+        if let Some((modified, len)) = stamp
+            && let Some(cached) = self.tools.get(path).filter(|c| c.stamp == (modified, len))
+        {
+            return cached.tool;
         }
         #[cfg(test)]
         {
