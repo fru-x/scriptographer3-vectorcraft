@@ -19,7 +19,15 @@ fn session() -> Session {
 }
 
 fn spawn() -> Worker {
+    STARTED.set(Some(std::time::Instant::now()));
     Worker::spawn((400.0, 300.0), Setup::default()).unwrap()
+}
+
+thread_local! {
+    /// When this test's worker started: the app's time 0 for its script.
+    static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// When the script's next turn is due, as its last `Done` said.
+    static WAKE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sends `work` as the script starts.
@@ -27,13 +35,26 @@ fn send(s: &Session, worker: &Worker, work: Work) {
     send_at(s, worker, 0.0, work);
 }
 
-/// Sends `work` at `now`, in milliseconds since the script started.
+/// Sends `work` once `now` milliseconds have passed since the worker started, and a frame once the
+/// script's next turn is due too, as the app sends it ([`wait_until`]).
 fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
+    wait_until(now, matches!(work, Work::Frame));
     let st = s.active().unwrap();
     // The styles the app gives scripts.
     let paint = &s.paint;
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &s.new_type_style().fill);
-    worker.send(Request::Run { uid: st.uid, doc: st.doc.clone(), selection: st.selection.clone(), artboard: 0, style, now, view: None, work });
+    worker.send(Request::Run { uid: st.uid, doc: st.doc.clone(), selection: st.selection.clone(), artboard: 0, style, view: None, work });
+}
+
+/// Waits until `now` milliseconds have passed since the worker started, and, for a `frame`, until
+/// the script's next turn is due: the script's timers go by its runtime's clock.
+fn wait_until(now: f64, frame: bool) {
+    let started = STARTED.get().unwrap_or_else(std::time::Instant::now);
+    let mut due = started + std::time::Duration::from_secs_f64(now / 1000.0);
+    if frame {
+        due = due.max(WAKE.get().unwrap_or(due));
+    }
+    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
 }
 
 /// Applies the replies until `Done`, as the app does, and returns `Done`'s error.
@@ -45,7 +66,10 @@ fn settle(s: &mut Session, worker: &Worker) -> Option<String> {
                 let st = s.active().unwrap();
                 worker.send(Request::Applied { result, doc: st.doc.clone(), selection: st.selection.clone(), behind: false });
             }
-            Reply::Done { error, .. } => return error,
+            Reply::Done { error, wake, .. } => {
+                WAKE.set(wake.map(|wake| std::time::Instant::now() + std::time::Duration::from_secs_f64(wake / 1000.0)));
+                return error;
+            }
             Reply::Key { .. } => {}
             Reply::Ask(question) => panic!("unexpected dialog: {question}"),
         }
@@ -106,6 +130,7 @@ fn adding_to_a_big_layer_is_quick() {
     // The first frame reads the layer's children into the project:
     send_at(&s, &worker, 20.0, Work::Frame);
     assert_eq!(settle(&mut s, &worker), None);
+    wait_until(40.0, true);
     let start = std::time::Instant::now();
     send_at(&s, &worker, 40.0, Work::Frame);
     assert_eq!(settle(&mut s, &worker), None);
@@ -132,6 +157,7 @@ fn adding_on_top_of_a_big_layer_leaves_its_children_out() {
         (0..4)
             .map(|_| {
                 now += 20.0;
+                wait_until(now, true);
                 let start = std::time::Instant::now();
                 send_at(s, &worker, now, Work::Frame);
                 assert_eq!(settle(s, &worker), None);
@@ -159,6 +185,7 @@ fn frames_with_a_big_selection_are_quick() {
     assert_eq!(settle(&mut s, &worker), None);
     let quickest = (1..6)
         .map(|i| {
+            wait_until(20.0 * f64::from(i), true);
             let start = std::time::Instant::now();
             send_at(&s, &worker, 20.0 * f64::from(i), Work::Frame);
             assert_eq!(settle(&mut s, &worker), None);
@@ -185,6 +212,7 @@ fn an_edit_in_a_big_layer_costs_a_frame_little() {
     assert_eq!(settle(&mut s, &worker), None);
     let id = s.active().unwrap().doc.layers[0].children().unwrap()[100].id.0;
     s.execute("object.move", &json!({"ids": [id], "dx": 1, "dy": 0})).unwrap();
+    wait_until(40.0, true);
     let start = std::time::Instant::now();
     send_at(&s, &worker, 40.0, Work::Frame);
     assert_eq!(settle(&mut s, &worker), None);
