@@ -522,7 +522,8 @@ pub(super) fn hover(app: &VectorcraftApp, st: &DocState, tool: &str, at: Point, 
     if !still || !prefs.allow_snapping || !view.smart_guides || !prefs.object_highlighting || view.snap_to_grid || view.pixel_preview {
         return None;
     }
-    if app.session.tool_busy() || !matches!(tool, "selection" | "directSelection" | "groupSelection") {
+    // A Scriptographer tool script has the mouse instead of the app's tool.
+    if app.session.tool_busy() || !matches!(tool, "selection" | "directSelection" | "groupSelection") || app.scripts.active_tool().is_some() {
         return None;
     }
     let hit = selection_hit_at(app, at, zoom)?;

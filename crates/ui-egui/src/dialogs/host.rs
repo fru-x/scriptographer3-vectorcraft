@@ -213,6 +213,8 @@ pub(crate) fn pump(app: &mut VectorcraftApp, ctx: &egui::Context) {
         crate::file_asks::pump,
         crate::io::save::pump,
         crate::unsaved::pump,
+        super::script_folders::pump,
+        super::scriptographer_about::pump,
         super::safe_mode::pump,
         crate::updates_ui::pump,
         super::profile_mismatch::pump,

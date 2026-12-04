@@ -10916,3 +10916,46 @@ breakText	Glyphs	Glify
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Edytuj oryginał w:
 file-filter	Applications	Aplikacje
+	Patch Document	Zastosuj poprawkę dokumentu
+	Run Script…	Uruchom skrypt…
+	Stop Running Scripts	Zatrzymaj uruchomione skrypty
+	Evaluate Script	Oblicz skrypt
+	New Script	Nowy skrypt
+	Scriptographer Console	Konsola Scriptographer
+	Scriptographer Tool	Narzędzie Scriptographer
+	About Scriptographer	O Scriptographer
+	About Scriptographer…	O Scriptographer…
+	Paper.js Reference…	Dokumentacja Paper.js…
+	Scripting with Paper.js {version}	Skrypty z Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js: Jürg Lehni i Jonathan Puckey
+	Choose Scripts Folder…	Wybierz folder skryptów…
+	Choose the folder your scripts are in.	Wybierz folder, w którym są twoje skrypty.
+	Clear Console	Wyczyść konsolę
+	Reload	Wczytaj ponownie
+	Execute Script	Uruchom skrypt
+	Edit Script…	Edytuj skrypt…
+	Create a New Script…	Utwórz nowy skrypt…
+	Create New Folder…	Utwórz nowy folder…
+	Script Folders	Foldery skryptów
+	Manage Script Folders…	Zarządzaj folderami skryptów…
+	Add Folder…	Dodaj folder…
+	New Folder	Nowy folder
+	Show / Hide Console	Pokaż / ukryj konsolę
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Uruchamianie skryptów wymaga aplikacji desktopowej
+@msg	choose a scripts folder first	najpierw wybierz folder skryptów
+@msg	the script's document is closed	dokument skryptu jest zamknięty
+@msg	{_1} already exists	{_1} już istnieje
+@msg	{name}: not a file name	{name}: to nie jest nazwa pliku
+@msg	missing code	brak kodu
+@msg	too many untitled scripts	zbyt wiele skryptów bez nazwy
+@msg	missing path	brak ścieżki
+@msg	too many new folders	zbyt wiele nowych folderów
+	The script asks for a file to open.	Skrypt prosi o plik do otwarcia.
+	The script asks where to save a file.	Skrypt pyta, gdzie zapisać plik.
+	The script asks for a folder.	Skrypt prosi o folder.
+	“{name}” isn't responding	„{name}” nie odpowiada
+	The script hasn't finished its work. You can wait for it, or stop it.	Skrypt nie zakończył pracy. Możesz na niego poczekać albo go zatrzymać.
+	Wait	Czekaj
+	Examples	Przykłady
+	My Scripts	Moje skrypty

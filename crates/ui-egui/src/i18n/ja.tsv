@@ -10790,3 +10790,46 @@ breakText	Glyphs	字形
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	元のファイルを編集するアプリ:
 file-filter	Applications	アプリケーション
+	Patch Document	ドキュメントパッチを適用
+	Run Script…	スクリプトを実行…
+	Stop Running Scripts	実行中のスクリプトを停止
+	Evaluate Script	スクリプトを評価
+	New Script	新規スクリプト
+	Scriptographer Console	Scriptographer コンソール
+	Scriptographer Tool	Scriptographer ツール
+	About Scriptographer	Scriptographer について
+	About Scriptographer…	Scriptographer について…
+	Paper.js Reference…	Paper.js リファレンス…
+	Scripting with Paper.js {version}	Paper.js {version} によるスクリプト
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js：Jürg Lehni、Jonathan Puckey
+	Choose Scripts Folder…	スクリプトフォルダーを選択…
+	Choose the folder your scripts are in.	スクリプトのあるフォルダーを選択してください。
+	Clear Console	コンソールをクリア
+	Reload	再読み込み
+	Execute Script	スクリプトを実行
+	Edit Script…	スクリプトを編集…
+	Create a New Script…	新規スクリプトを作成…
+	Create New Folder…	新規フォルダーを作成…
+	Script Folders	スクリプトフォルダー
+	Manage Script Folders…	スクリプトフォルダーを管理…
+	Add Folder…	フォルダーを追加…
+	New Folder	新規フォルダー
+	Show / Hide Console	コンソールを表示 / 非表示
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	スクリプトの実行にはデスクトップアプリが必要です
+@msg	choose a scripts folder first	先にスクリプトフォルダーを選択してください
+@msg	the script's document is closed	スクリプトのドキュメントは閉じられています
+@msg	{_1} already exists	{_1} はすでに存在します
+@msg	{name}: not a file name	{name}: ファイル名ではありません
+@msg	missing code	コードがありません
+@msg	too many untitled scripts	無題のスクリプトが多すぎます
+@msg	missing path	パスがありません
+@msg	too many new folders	新規フォルダーが多すぎます
+	The script asks for a file to open.	スクリプトが開くファイルを求めています。
+	The script asks where to save a file.	スクリプトがファイルの保存先を尋ねています。
+	The script asks for a folder.	スクリプトがフォルダーを求めています。
+	“{name}” isn't responding	「{name}」が応答していません
+	The script hasn't finished its work. You can wait for it, or stop it.	スクリプトの処理がまだ終わっていません。待つか、停止することができます。
+	Wait	待つ
+	Examples	サンプル
+	My Scripts	マイスクリプト

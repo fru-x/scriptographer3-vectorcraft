@@ -11289,3 +11289,46 @@ file-filter	Applications	应用程序
 	{n} matches	{n} 个匹配项
 	{setting}: {page} page	{setting}：{page} 页面
 	{text} - see all results	{text} - 查看所有结果
+	Patch Document	应用文档补丁
+	Run Script…	运行脚本…
+	Stop Running Scripts	停止运行中的脚本
+	Evaluate Script	计算脚本
+	New Script	新建脚本
+	Scriptographer Console	Scriptographer 控制台
+	Scriptographer Tool	Scriptographer 工具
+	About Scriptographer	关于 Scriptographer
+	About Scriptographer…	关于 Scriptographer…
+	Paper.js Reference…	Paper.js 参考…
+	Scripting with Paper.js {version}	使用 Paper.js {version} 编写脚本
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js 作者：Jürg Lehni 与 Jonathan Puckey
+	Choose Scripts Folder…	选择脚本文件夹…
+	Choose the folder your scripts are in.	请选择存放脚本的文件夹。
+	Clear Console	清除控制台
+	Reload	重新加载
+	Execute Script	运行脚本
+	Edit Script…	编辑脚本…
+	Create a New Script…	新建脚本…
+	Create New Folder…	新建文件夹…
+	Script Folders	脚本文件夹
+	Manage Script Folders…	管理脚本文件夹…
+	Add Folder…	添加文件夹…
+	New Folder	新建文件夹
+	Show / Hide Console	显示 / 隐藏控制台
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	运行脚本需要桌面应用
+@msg	choose a scripts folder first	请先选择脚本文件夹
+@msg	the script's document is closed	脚本的文档已关闭
+@msg	{_1} already exists	{_1} 已存在
+@msg	{name}: not a file name	{name}：不是文件名
+@msg	missing code	缺少代码
+@msg	too many untitled scripts	未命名的脚本太多
+@msg	missing path	缺少路径
+@msg	too many new folders	新文件夹太多
+	The script asks for a file to open.	脚本请求打开一个文件。
+	The script asks where to save a file.	脚本询问文件的保存位置。
+	The script asks for a folder.	脚本请求一个文件夹。
+	“{name}” isn't responding	“{name}”没有响应
+	The script hasn't finished its work. You can wait for it, or stop it.	脚本尚未完成工作。你可以等待它，或停止它。
+	Wait	等待
+	Examples	示例
+	My Scripts	我的脚本

@@ -847,6 +847,16 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                 panel("Repeater", crate::panels::repeater::ID),
                 panel("Retype", crate::panels::retype::ID),
                 panel("Script Console", crate::panels::script_console::ID),
+                sub(
+                    "Scriptographer",
+                    vec![
+                        panel("Scriptographer", crate::panels::scriptographer::ID),
+                        panel("Scriptographer Console", crate::panels::scriptographer_console::ID),
+                        Sep,
+                        c("Run Script…", "ui.scriptographerRun"),
+                        c("Stop Running Scripts", "ui.scriptographerStop"),
+                    ],
+                ),
                 panel("Separations Preview", "separations"),
                 panel("Stroke", "stroke"),
                 panel("SVG Interactivity", crate::panels::svg_interactivity::ID),

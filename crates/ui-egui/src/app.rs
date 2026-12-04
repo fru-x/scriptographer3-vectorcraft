@@ -36,7 +36,7 @@ use super::state::SYSTEM_CLIPBOARD_POLL;
 use super::{
     Arc, AutomationRoots, ControlRequest, Receiver, Session, UiState, VectorcraftApp, View, ViewInfo, background, canvas, chrome, credits, dialogs,
     edits, export_progress, file_access, file_asks, fileio, font_menu, i18n, io, menus, opening, palette, panel_docking, panels, place, placing,
-    plugin_runs, prefs_dialog, recovery, retype_runs, screen_color, shortcuts, theme, trace_runs, unsaved, updates_ui,
+    plugin_runs, prefs_dialog, recovery, retype_runs, screen_color, scripts, shortcuts, theme, trace_runs, unsaved, updates_ui,
 };
 
 mod commands;
@@ -61,8 +61,8 @@ fn app_info() -> AppInfo {
 }
 
 /// Monotonic seconds of the app's clock, which recovery, the clipboard look and the frame rate
-/// count in.
-fn now_secs() -> f64 {
+/// count in, and the hosts give the system's pointer times by ([`crate::canvas::PointerTimes`]).
+pub fn now_secs() -> f64 {
     monotonic_ms() / 1000.0
 }
 
@@ -266,8 +266,11 @@ impl VectorcraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             frame_rate: Default::default(),
+            last_time: 0.0,
+            pointer_times: Default::default(),
             hover_doc: None,
             clipboard_out: None,
+            scripts: Default::default(),
             fallback_copy,
             clipboard_in: None,
             clipboard_publishing: Default::default(),
@@ -570,6 +573,9 @@ impl VectorcraftApp {
         // Before any of its keys is taken out.
         menus::model::note_input(self, raw);
         crate::type_editing::keep_layout_text(self, ctx, raw, removed);
+        // Scripts see the keys typed on the canvas on their `document`, and the Scriptographer
+        // Tool's script the plain keys it handles, ahead of the shortcuts.
+        scripts::keys(self, ctx, &mut raw.events);
         self.check_text_pastes(ctx, raw);
     }
 
@@ -660,7 +666,7 @@ impl VectorcraftApp {
             }
             return CloseDecision::Hold;
         }
-        vectorcraft_engine::cmd::recovery::forget_all(&mut self.session);
+        unsaved::quit(self);
         CloseDecision::Close
     }
 
@@ -705,9 +711,11 @@ impl VectorcraftApp {
         // the last shown pass's time, freezing recovery, clipboard polling and deadlines. Tests
         // inject a clock to drive idle scheduling deterministically.
         let now = self.now();
+        self.last_time = now;
         self.perf.fps = self.frame_rate.frame(now, self.perf.frame_ms / 1000.0);
         self.sync_views();
         self.canvas.selection_descriptions.retain(|uid, _| self.view_uids.contains(uid));
+        scripts::frame(self, ctx, now);
         // With no document open too, so closing the last one stops the host reading the wheel. A
         // held press, whose previews change the document each frame, keeps what it was told.
         if self.canvas.grab.is_none() {
@@ -1077,6 +1085,7 @@ impl VectorcraftApp {
         crate::doc_windows::show(self, ui);
         export_progress::show(self, ui);
         crate::script_palettes::show(self, &ctx);
+        scripts::palettes(self, &ctx);
         // After every window this pass may open, and before the palette's field takes the keyboard.
         panel_docking::close_overlays_for_modal(self, &ctx);
         let drawn_document = self.session.active().map(|st| (st.uid, st.revision));

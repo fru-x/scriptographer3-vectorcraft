@@ -276,6 +276,8 @@ pub fn inspect(app: &VectorcraftApp, ctx: &egui::Context) -> Value {
         // for the person at the computer: what asked for it runs again when it answers.
         // PLAN: assumed `file_dialog_kind() -> Option<&'static str>` (files-01:77)
         "fileDialog": app.file_dialog_kind(),
+        // The Scriptographer console's lines, the last thousand.
+        "scriptLog": app.scripts.log().iter().map(|l| json!({"text": l.text, "error": l.error})).collect::<Vec<_>>(),
     })
 }
 

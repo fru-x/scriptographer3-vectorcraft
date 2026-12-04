@@ -10716,3 +10716,46 @@ breakText	Glyphs	Glyphen
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Original bearbeiten mit:
 file-filter	Applications	Anwendungen
+	Patch Document	Dokument-Patch anwenden
+	Run Script…	Skript ausführen…
+	Stop Running Scripts	Laufende Skripte stoppen
+	Evaluate Script	Skript auswerten
+	New Script	Neues Skript
+	Scriptographer Console	Scriptographer-Konsole
+	Scriptographer Tool	Scriptographer-Werkzeug
+	About Scriptographer	Über Scriptographer
+	About Scriptographer…	Über Scriptographer…
+	Paper.js Reference…	Paper.js-Referenz…
+	Scripting with Paper.js {version}	Skripte mit Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js von Jürg Lehni und Jonathan Puckey
+	Choose Scripts Folder…	Skriptordner wählen…
+	Choose the folder your scripts are in.	Wählen Sie den Ordner, in dem Ihre Skripte liegen.
+	Clear Console	Konsole leeren
+	Reload	Neu laden
+	Execute Script	Skript ausführen
+	Edit Script…	Skript bearbeiten…
+	Create a New Script…	Neues Skript erstellen…
+	Create New Folder…	Neuen Ordner erstellen…
+	Script Folders	Skriptordner
+	Manage Script Folders…	Skriptordner verwalten…
+	Add Folder…	Ordner hinzufügen…
+	New Folder	Neuer Ordner
+	Show / Hide Console	Konsole ein-/ausblenden
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Skripte ausführen erfordert die Desktop-App
+@msg	choose a scripts folder first	wählen Sie zuerst einen Skriptordner
+@msg	the script's document is closed	das Dokument des Skripts ist geschlossen
+@msg	{_1} already exists	{_1} existiert bereits
+@msg	{name}: not a file name	{name}: kein Dateiname
+@msg	missing code	Code fehlt
+@msg	too many untitled scripts	zu viele unbenannte Skripte
+@msg	missing path	Pfad fehlt
+@msg	too many new folders	zu viele neue Ordner
+	The script asks for a file to open.	Das Skript fragt nach einer Datei zum Öffnen.
+	The script asks where to save a file.	Das Skript fragt, wo es eine Datei sichern soll.
+	The script asks for a folder.	Das Skript fragt nach einem Ordner.
+	“{name}” isn't responding	„{name}“ reagiert nicht
+	The script hasn't finished its work. You can wait for it, or stop it.	Das Skript hat seine Arbeit noch nicht beendet. Sie können darauf warten oder es stoppen.
+	Wait	Warten
+	Examples	Beispiele
+	My Scripts	Meine Skripte

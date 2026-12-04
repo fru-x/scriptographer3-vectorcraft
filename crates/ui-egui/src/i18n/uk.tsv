@@ -10703,3 +10703,46 @@ breakText	Glyphs	Гліфи
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Редагувати оригінал у:
 file-filter	Applications	Програми
+	Patch Document	Застосувати патч документа
+	Run Script…	Запустити скрипт…
+	Stop Running Scripts	Зупинити виконувані скрипти
+	Evaluate Script	Обчислити скрипт
+	New Script	Новий скрипт
+	Scriptographer Console	Консоль Scriptographer
+	Scriptographer Tool	Інструмент Scriptographer
+	About Scriptographer	Про Scriptographer
+	About Scriptographer…	Про Scriptographer…
+	Paper.js Reference…	Довідник Paper.js…
+	Scripting with Paper.js {version}	Скрипти на Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js: Юрг Лені та Джонатан Пакі
+	Choose Scripts Folder…	Вибрати теку скриптів…
+	Choose the folder your scripts are in.	Виберіть теку, у якій лежать ваші скрипти.
+	Clear Console	Очистити консоль
+	Reload	Перезавантажити
+	Execute Script	Виконати скрипт
+	Edit Script…	Редагувати скрипт…
+	Create a New Script…	Створити новий скрипт…
+	Create New Folder…	Створити нову теку…
+	Script Folders	Теки скриптів
+	Manage Script Folders…	Керувати теками скриптів…
+	Add Folder…	Додати теку…
+	New Folder	Нова тека
+	Show / Hide Console	Показати / сховати консоль
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Для запуску скриптів потрібна настільна програма
+@msg	choose a scripts folder first	спочатку виберіть теку скриптів
+@msg	the script's document is closed	документ скрипта закрито
+@msg	{_1} already exists	{_1} уже існує
+@msg	{name}: not a file name	{name}: це не назва файлу
+@msg	missing code	немає коду
+@msg	too many untitled scripts	забагато скриптів без назви
+@msg	missing path	немає шляху
+@msg	too many new folders	забагато нових тек
+	The script asks for a file to open.	Сценарій просить файл для відкриття.
+	The script asks where to save a file.	Сценарій питає, куди зберегти файл.
+	The script asks for a folder.	Сценарій просить папку.
+	“{name}” isn't responding	«{name}» не відповідає
+	The script hasn't finished its work. You can wait for it, or stop it.	Сценарій ще не завершив роботу. Можна зачекати або зупинити його.
+	Wait	Зачекати
+	Examples	Приклади
+	My Scripts	Мої сценарії

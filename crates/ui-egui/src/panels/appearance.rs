@@ -1744,11 +1744,13 @@ fn has_options(id: &str) -> bool {
 /// The values the inline editor lists: the effect's own values over its defaults, with earlier keys
 /// in their current form (Scribble's one `variation` as its Path Overlap and Spacing variations)
 /// and, as its dialog shows it, Rasterize's resolution as its preset.
+/// What a script keeps in its effect (`_output`, `_input`) is no parameter.
 fn editor_params(e: &Effect) -> serde_json::Map<String, Value> {
     let mut values = match vectorcraft_effects::merged_params(&e.id, &e.params) {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
+    values.retain(|key, _| !key.starts_with('_'));
     if e.id == vectorcraft_effects::addons::halftone::HALFTONE {
         crate::dialogs::halftone::canonical_choices(&mut values);
     } else if e.id == vectorcraft_effects::RASTERIZE {
@@ -2245,9 +2247,11 @@ pub(crate) fn fx_menu(app: &mut VectorcraftApp, ui: &mut Ui) {
     let mut groups: Vec<(String, Vec<(String, String)>)> = vec![];
     let plugins: Vec<_> = vectorcraft_effects::plugin_effects()
         .into_iter()
+        .chain(vectorcraft_effects::script_effects())
         .map(|e| (e.id.to_string(), crate::dialogs::plugin::effect_item_label(&e).trim_end_matches('…').to_string(), catalog_entry(e).2))
         .collect();
-    // Built-in effects named as the Effect menu names them; a plug-in's by the name it gives in it.
+    // Built-in effects named as the Effect menu names them; a plug-in's or script's by the name it
+    // gives in it.
     let lang = crate::i18n::current();
     let built_in = catalog().iter().map(|(id, label, menu)| (id, crate::i18n::effect_name(lang, id).unwrap_or_else(|| label.clone()), menu));
     for (id, label, menu) in built_in.chain(plugins.iter().map(|(id, label, menu)| (id, label.clone(), menu))) {

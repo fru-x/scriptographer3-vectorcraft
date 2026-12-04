@@ -10202,6 +10202,7 @@ dependencies = [
  "vectorcraft-pdf",
  "vectorcraft-plugins",
  "vectorcraft-render",
+ "vectorcraft-scriptographer",
  "vectorcraft-svg",
  "vectorcraft-testkit",
  "vectorcraft-text",

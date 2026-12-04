@@ -29,6 +29,12 @@ fn parse_legacy_slot(slots: &[Result<Option<&[u8]>, &std::io::Error>]) -> Result
     }
 }
 
+/// The user's documents folder: `Documents` in their home folder.
+pub(crate) fn documents_dir() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join("Documents"))
+}
+
 /// Where the log files live: `logs` in the preferences folder (see `logging`).
 pub(crate) fn log_dir() -> Option<PathBuf> {
     Some(prefs_dir::prefs_dir()?.join("logs"))
@@ -316,6 +322,17 @@ pub(crate) fn flush(app: &VectorcraftApp, store: &SharedSettings<AppSettings>, u
     }
     if let Err(e) = store.flush() {
         log::warn!("the preferences were not saved: {e}");
+    }
+}
+
+/// Keep the Scriptographer scripts' `localStorage`, what they import from the web and the Examples
+/// in folders next to the settings. The first run also makes "My Scripts" in the user's documents.
+pub fn attach_scriptographer_folders(app: &mut vectorcraft_ui_egui::VectorcraftApp) {
+    app.ui.scriptographer_storage = crate::prefs_dir::store_dir("Scriptographer Storage");
+    app.ui.scriptographer_cache = crate::prefs_dir::store_dir("Scriptographer Cache");
+    if let Some(examples) = crate::prefs_dir::store_dir("Scriptographer Examples") {
+        let my_scripts = documents_dir().map(|d| d.join("Scriptographer"));
+        vectorcraft_ui_egui::set_up_script_folders(app, &examples, my_scripts.as_deref());
     }
 }
 

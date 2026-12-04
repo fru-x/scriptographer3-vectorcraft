@@ -11060,3 +11060,46 @@ file-filter	Applications	Applications
 @msg	{colours} and {images}: they are converted to CMYK through the colour settings, so dark ones can come out as rich blacks on several plates; paint them with CMYK colours (Edit › Edit Colors › Convert to CMYK) for pure black ink	{colours} et {images} : les paramètres de couleur les convertissent en CMJN, si bien que les teintes sombres peuvent donner des noirs enrichis sur plusieurs plaques ; utilisez des couleurs CMJN (Édition › Modifier les couleurs › Convertir en CMJN) pour obtenir un noir pur
 @msg	{source}: they are converted to CMYK through the colour settings, so dark ones can come out as rich blacks on several plates; paint them with CMYK colours (Edit › Edit Colors › Convert to CMYK) for pure black ink	{source} : les paramètres de couleur effectuent la conversion en CMJN, si bien que les teintes sombres peuvent donner des noirs enrichis sur plusieurs plaques ; utilisez des couleurs CMJN (Édition › Modifier les couleurs › Convertir en CMJN) pour obtenir un noir pur
 @msgplural	{n} RGB image that is written in RGB, not CMYK: to write it in CMYK, choose Output › Color conversion › Convert to destination with a CMYK destination, or the PDF/X-1a:2001 preset|{n} RGB images that are written in RGB, not CMYK: to write them in CMYK, choose Output › Color conversion › Convert to destination with a CMYK destination, or the PDF/X-1a:2001 preset	{n} image RVB enregistrée en RVB : pour l’enregistrer en CMJN, choisissez Sortie › Conversion des couleurs › Convertir vers la destination avec une destination CMJN, ou le paramètre prédéfini PDF/X-1a:2001|{n} images RVB enregistrées en RVB : pour les enregistrer en CMJN, choisissez Sortie › Conversion des couleurs › Convertir vers la destination avec une destination CMJN, ou le paramètre prédéfini PDF/X-1a:2001
+	Patch Document	Appliquer un correctif au document
+	Run Script…	Exécuter un script…
+	Stop Running Scripts	Arrêter les scripts en cours
+	Evaluate Script	Évaluer le script
+	New Script	Nouveau script
+	Scriptographer Console	Console Scriptographer
+	Scriptographer Tool	Outil Scriptographer
+	About Scriptographer	À propos de Scriptographer
+	About Scriptographer…	À propos de Scriptographer…
+	Paper.js Reference…	Référence Paper.js…
+	Scripting with Paper.js {version}	Scripts avec Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js par Jürg Lehni et Jonathan Puckey
+	Choose Scripts Folder…	Choisir le dossier des scripts…
+	Choose the folder your scripts are in.	Choisissez le dossier où se trouvent vos scripts.
+	Clear Console	Effacer la console
+	Reload	Recharger
+	Execute Script	Exécuter le script
+	Edit Script…	Modifier le script…
+	Create a New Script…	Créer un nouveau script…
+	Create New Folder…	Créer un nouveau dossier…
+	Script Folders	Dossiers de scripts
+	Manage Script Folders…	Gérer les dossiers de scripts…
+	Add Folder…	Ajouter un dossier…
+	New Folder	Nouveau dossier
+	Show / Hide Console	Afficher / masquer la console
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	L’exécution de scripts nécessite l’application de bureau
+@msg	choose a scripts folder first	choisissez d’abord un dossier de scripts
+@msg	the script's document is closed	le document du script est fermé
+@msg	{_1} already exists	{_1} existe déjà
+@msg	{name}: not a file name	{name} : ce n’est pas un nom de fichier
+@msg	missing code	code manquant
+@msg	too many untitled scripts	trop de scripts sans titre
+@msg	missing path	chemin manquant
+@msg	too many new folders	trop de nouveaux dossiers
+	The script asks for a file to open.	Le script demande un fichier à ouvrir.
+	The script asks where to save a file.	Le script demande où enregistrer un fichier.
+	The script asks for a folder.	Le script demande un dossier.
+	“{name}” isn't responding	« {name} » ne répond pas
+	The script hasn't finished its work. You can wait for it, or stop it.	Le script n’a pas terminé son travail. Vous pouvez l’attendre ou l’arrêter.
+	Wait	Attendre
+	Examples	Exemples
+	My Scripts	Mes scripts

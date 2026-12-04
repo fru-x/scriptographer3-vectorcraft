@@ -402,6 +402,8 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     (crate::panels::three_d::ID, "3D and Materials", "dc-cube"),
     (crate::panels::variables::ID, "Variables", "chart-column"),
     (crate::panels::script_console::ID, "Script Console", "message-circle"),
+    (crate::panels::scriptographer::ID, "Scriptographer", "file-code"),
+    (crate::panels::scriptographer_console::ID, "Scriptographer Console", "terminal"),
     (crate::panels::learn::ID, "Learn", "graduation-cap"),
     (crate::panels::discover::ID, "VectorCraft Help…", "search"),
     (crate::panels::retype::ID, "Retype", "type"),
@@ -421,6 +423,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
 /// no group can be opened from the Window menu and `window.panel`, but never appears as an
 /// icon. A panel that belongs in the column needs a row here as well as its entry above.
 pub const ICON_PANEL_GROUPS: &[&[&str]] = &[
+    &["scriptographer", "scriptographerConsole"],
     &["color", "colorGuide"],
     &["swatches", "brushes", "symbols", "patternOptions"],
     &["stroke", "gradient", "transparency"],
@@ -536,6 +539,26 @@ pub struct ReplaceFontWarning {
     pub selection: Option<Vec<u64>>,
     pub text: String,
     pub styles: Vec<(String, String)>,
+}
+
+/// A folder of Scriptographer scripts: a root of the Scriptographer panel's tree, under its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptFolder {
+    pub name: String,
+    pub path: String,
+    /// Hidden folders stay in the list, out of the tree.
+    pub visible: bool,
+    /// The app's own folder, the Examples: scripts and folders aren't made in it, and it can only
+    /// be hidden and moved.
+    #[serde(default)]
+    pub sealed: bool,
+}
+
+impl ScriptFolder {
+    /// The folder at `path`, shown under `name`.
+    pub fn new(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self { name: name.into(), path: path.into(), visible: true, sealed: false }
+    }
 }
 
 /// A misspelled word right-clicked on the canvas ([`UiState::context_spelling`]).
@@ -977,6 +1000,39 @@ pub struct UiState {
     /// The Script Console's selected entries. Not saved.
     #[serde(skip)]
     pub script_console_selection: Selection<u64>,
+    /// The folders the Scriptographer panel lists scripts from, in order (Scriptographer's
+    /// repositories).
+    #[serde(default)]
+    pub scriptographer_folders: Vec<ScriptFolder>,
+    /// The folder Scriptographer scripts keep their `localStorage` and `script.preferences` in, next
+    /// to the preferences; none in runs without preferences, whose scripts keep them while they
+    /// run. Not saved: the app sets it at launch.
+    #[serde(skip)]
+    pub scriptographer_storage: Option<std::path::PathBuf>,
+    /// The folder of the copies of what Scriptographer scripts import from the web; none in runs
+    /// without preferences, whose scripts download them each time. Not saved: the app sets it at
+    /// launch.
+    #[serde(skip)]
+    pub scriptographer_cache: Option<std::path::PathBuf>,
+    /// The Scriptographer panel's selected script or folder.
+    #[serde(skip)]
+    pub scriptographer_selection: Selection<std::path::PathBuf>,
+    /// The Scriptographer panel's open folders.
+    #[serde(skip)]
+    pub scriptographer_open: craft::ui::list::OpenSet<std::path::PathBuf>,
+    /// Whether the Scriptographer panel's tree had the keyboard in the last frame, since a click into
+    /// it: its keys, and ⌘E, are its own then.
+    #[serde(skip)]
+    pub scriptographer_tree_keys: bool,
+    /// The Scriptographer Console's selected lines.
+    #[serde(skip)]
+    pub scriptographer_console_selection: Selection<usize>,
+    /// The text in the Scriptographer Console's field.
+    #[serde(skip)]
+    pub scriptographer_console_input: String,
+    /// The share of the Scriptographer Console's height its field takes, once its divider moved.
+    #[serde(skip)]
+    pub scriptographer_console_share: Option<f32>,
     /// Recording in progress: (set index, action name, journal length when recording started).
     #[serde(skip)]
     pub recording: Option<(usize, String, usize)>,
@@ -1871,6 +1927,15 @@ impl Default for UiState {
             actions_panel: Default::default(),
             action_include_preview: None,
             script_console_selection: Selection::default(),
+            scriptographer_folders: Vec::new(),
+            scriptographer_storage: None,
+            scriptographer_cache: None,
+            scriptographer_selection: Selection::default(),
+            scriptographer_open: Default::default(),
+            scriptographer_tree_keys: false,
+            scriptographer_console_selection: Selection::default(),
+            scriptographer_console_input: String::new(),
+            scriptographer_console_share: None,
             recording: None,
             recording_id: 0,
             recording_into: None,

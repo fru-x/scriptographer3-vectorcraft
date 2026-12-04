@@ -11107,3 +11107,46 @@ file-filter	Applications	應用程式
 	{n} matches	{n} 個匹配項
 	{setting}: {page} page	{setting}：{page} 頁面
 	{text} - see all results	{text} - 查看所有結果
+	Patch Document	套用文件修補
+	Run Script…	執行指令碼…
+	Stop Running Scripts	停止執行中的指令碼
+	Evaluate Script	評估指令碼
+	New Script	新增指令碼
+	Scriptographer Console	Scriptographer 主控台
+	Scriptographer Tool	Scriptographer 工具
+	About Scriptographer	關於 Scriptographer
+	About Scriptographer…	關於 Scriptographer…
+	Paper.js Reference…	Paper.js 參考…
+	Scripting with Paper.js {version}	使用 Paper.js {version} 撰寫指令碼
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js 作者：Jürg Lehni 與 Jonathan Puckey
+	Choose Scripts Folder…	選擇指令碼資料夾…
+	Choose the folder your scripts are in.	請選擇存放指令碼的資料夾。
+	Clear Console	清除主控台
+	Reload	重新載入
+	Execute Script	執行指令碼
+	Edit Script…	編輯指令碼…
+	Create a New Script…	建立新指令碼…
+	Create New Folder…	建立新資料夾…
+	Script Folders	指令碼資料夾
+	Manage Script Folders…	管理指令碼資料夾…
+	Add Folder…	加入資料夾…
+	New Folder	新增資料夾
+	Show / Hide Console	顯示 / 隱藏主控台
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	執行指令碼需要桌面應用程式
+@msg	choose a scripts folder first	請先選擇指令碼資料夾
+@msg	the script's document is closed	指令碼的文件已關閉
+@msg	{_1} already exists	{_1} 已存在
+@msg	{name}: not a file name	{name}：不是檔案名稱
+@msg	missing code	沒有程式碼
+@msg	too many untitled scripts	未命名的指令碼太多
+@msg	missing path	沒有路徑
+@msg	too many new folders	新資料夾太多
+	The script asks for a file to open.	指令碼要求開啟一個檔案。
+	The script asks where to save a file.	指令碼詢問檔案的儲存位置。
+	The script asks for a folder.	指令碼要求一個資料夾。
+	“{name}” isn't responding	「{name}」沒有回應
+	The script hasn't finished its work. You can wait for it, or stop it.	指令碼尚未完成工作。你可以等待它，或停止它。
+	Wait	等待
+	Examples	範例
+	My Scripts	我的指令碼

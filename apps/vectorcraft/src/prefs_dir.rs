@@ -34,7 +34,7 @@ pub fn use_language_packs() {
 
 /// The folder `name` next to the settings, for what the user keeps: none in a run without
 /// preferences (`VECTORCRAFT_NO_PREFS`), which keeps nothing.
-fn store_dir(name: &str) -> Option<PathBuf> {
+pub(crate) fn store_dir(name: &str) -> Option<PathBuf> {
     if std::env::var_os("VECTORCRAFT_NO_PREFS").is_some() {
         return None;
     }

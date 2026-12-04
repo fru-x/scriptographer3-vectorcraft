@@ -1142,6 +1142,26 @@ fn run_ui_part9(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
         "ui.flattenerPreview" => crate::panels::flattener_preview::command(app, p),
         "ui.foldPreview" => crate::addons::packaging::preview::command(app, p),
         "ui.copyScriptConsole" => crate::panels::script_console::copy(app, p),
+        "ui.scriptographerRun" => crate::scripts::run(app, p),
+        "ui.scriptographerStop" => crate::scripts::stop(app, p),
+        "ui.scriptographerRename" => crate::scripts::rename(app, p),
+        "ui.scriptographerDuplicate" => crate::scripts::duplicate(app, p),
+        "ui.scriptographerTrash" => crate::scripts::trash(app, p),
+        "ui.scriptographerEvaluate" => crate::scripts::evaluate(app, p),
+        "ui.scriptographerNewScript" => crate::scripts::new_script(app, p),
+        "ui.scriptographerNewFolder" => crate::scripts::new_folder(app, p),
+        "ui.scriptographerEdit" => crate::scripts::edit_script(app, p),
+        "ui.scriptographerTool" => {
+            app.scripts.select_tool();
+            Ok(json!({ "active": app.scripts.active_tool().is_some() }))
+        }
+        "ui.scriptographerAbout" => crate::dialogs::scriptographer_about::open(app),
+        "ui.scriptographerReveal" => crate::scripts::reveal(app, p),
+        "ui.scriptographerPaperReference" => {
+            app.open_url("https://paperjs.org/reference/global/");
+            Ok(Value::Null)
+        }
+        "ui.scriptographerFolders" => crate::dialogs::script_folders::open(app),
         "window.graphicStyleLibrary" => crate::panels::graphic_styles::open_library(app, p),
         "ui.libraryPanel" => crate::panels::library_panel::command(app, p),
         "ui.libraryPanel.locate" => crate::panels::library_panel::locate(app, p),

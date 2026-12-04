@@ -818,6 +818,13 @@ hotspot = "Where the pin goes: the pin's point."
 look = "A pushpin with its point down-left and a plus badge."
 
 [[cursor]]
+id = "Script"
+group = "Drawing and editing tools"
+shown_when = ["The Scriptographer Tool, while a tool script is assigned to it and it is the active tool: the script gets the mouse, and draws."]
+hotspot = "The lead tip."
+look = "A small hollow pencil pointing down-left, in thin lines, with a round eraser end: the Scriptographer Tool's own cursor, kept as it was."
+
+[[cursor]]
 id = "Measure"
 group = "Drawing and editing tools"
 shown_when = ["The Measure tool: drag to measure distance and angle."]

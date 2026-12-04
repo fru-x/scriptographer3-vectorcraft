@@ -477,6 +477,9 @@ impl eframe::App for WebShell {
             self.restart(&why);
         }
         let Some(app) = &mut self.app else { return };
+        // The browser's times are `performance.now()`'s; the app's clock starts later.
+        let performance = web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now() / 1000.0);
+        app.pointer_times = self.host.pointers.borrow_mut().take_times(vectorcraft_ui_egui::now_secs() - performance);
         app.tick(ctx);
         embed::logic(ctx, || app.close_decision());
         // A hidden tab runs no UI pass, but its control requests and the host's files still
@@ -555,7 +558,19 @@ impl eframe::App for WebShell {
 }
 
 fn services(inbox: OpenInboxes, place_inbox: PlaceInbox, locks: Option<WebLocks>, ctx: egui::Context) -> Services {
+    let script_pick_ctx = ctx.clone();
     Services {
+        // A script's file dialog: what was picked comes after the frame, and the app wakes for it.
+        script_pick: Some(Box::new(move |question, done| {
+            let ctx = script_pick_ctx.clone();
+            script_pick(
+                question,
+                Box::new(move |picked| {
+                    done(picked);
+                    ctx.request_repaint();
+                }),
+            );
+        })),
         // Plug-ins are checked and filters run in workers of their own, off the page.
         plugin_workers: vectorcraft_ui_egui::plugin_runs::workers(Box::new(crate::plugin_workers::PageWorkers { ctx })),
         // A download that couldn't be started, or a save the hosting page couldn't be sent, fails
@@ -722,4 +737,84 @@ fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     frame.set_src(&url);
     document.body().ok_or("no body")?.append_child(&frame).map_err(js_err)?;
     Ok(())
+}
+
+/// The picker for a script (`question`: `type`, and the picker's `options` as JSON), in the click
+/// on the app's Choose…: the browser's own where it has one (Chromium), whose handles it gives, else
+/// `<input type="file">`, whose files it gives; saving without a picker gives the name to download
+/// as. `done` gets nothing when the user cancelled.
+fn script_pick(question: &serde_json::Value, done: Box<dyn FnOnce(Option<vectorcraft_ui_egui::Picked>)>) {
+    use vectorcraft_ui_egui::Picked;
+    let kind = question["type"].as_str().unwrap_or_default();
+    let options = &question["options"];
+    let picker = match kind {
+        "saveFile" => "showSaveFilePicker",
+        "chooseDirectory" => "showDirectoryPicker",
+        _ => "showOpenFilePicker",
+    };
+    let window: wasm_bindgen::JsValue = web_sys::window().map(Into::into).unwrap_or_default();
+    match js_sys::Reflect::get(&window, &picker.into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+        Some(show) => {
+            let options = js_sys::JSON::parse(&options.to_string()).unwrap_or_default();
+            let Ok(promise) = show.call1(&window, &options).and_then(|p| p.dyn_into::<js_sys::Promise>()) else {
+                return done(None);
+            };
+            wasm_bindgen_futures::spawn_local(async move {
+                // Cancelled, the Promise rejects with an `AbortError`. The open picker gives a list
+                // of handles, the others one.
+                let picked = wasm_bindgen_futures::JsFuture::from(promise)
+                    .await
+                    .ok()
+                    .map(|picked| if js_sys::Array::is_array(&picked) { js_sys::Array::from(&picked).to_vec() } else { vec![picked] });
+                done(picked.map(Picked::Items));
+            });
+        }
+        None if kind == "saveFile" => {
+            let name = options["suggestedName"].as_str().filter(|n| !n.is_empty()).unwrap_or("Untitled");
+            done(Some(Picked::Download(name.to_owned())));
+        }
+        None => pick_with_input(options, done),
+    }
+}
+
+/// `<input type="file">` for the picker's `options`: its types' extensions, and `multiple`. Its
+/// files go to `done`, nothing when the user cancelled.
+fn pick_with_input(options: &serde_json::Value, done: Box<dyn FnOnce(Option<vectorcraft_ui_egui::Picked>)>) {
+    use wasm_bindgen::closure::Closure;
+    let Some(input) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.create_element("input").ok())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return done(None);
+    };
+    input.set_type("file");
+    input.set_multiple(options["multiple"].as_bool().unwrap_or(false));
+    // The picker's types, as `<input>`'s: their extensions.
+    let types = options["types"].as_array().into_iter().flatten();
+    let accepted = types.flat_map(|kind| kind["accept"].as_object().into_iter().flat_map(|accept| accept.values().cloned()).collect::<Vec<_>>());
+    let listed: Vec<String> =
+        accepted.flat_map(|v| v.as_array().cloned().unwrap_or_else(|| vec![v])).filter_map(|e| e.as_str().map(str::to_owned)).collect();
+    input.set_accept(&listed.join(","));
+    // Either event answers, once.
+    let done = Rc::new(RefCell::new(Some(done)));
+    let (picked, cancelled) = (done.clone(), done);
+    let target = input.clone();
+    let on_change = Closure::once(move || {
+        let files = target.files().map(|list| (0..list.length()).filter_map(|i| list.get(i)).map(Into::into).collect::<Vec<_>>());
+        if let Some(done) = picked.borrow_mut().take() {
+            done(files.filter(|f| !f.is_empty()).map(vectorcraft_ui_egui::Picked::Items));
+        }
+    });
+    let on_cancel = Closure::once(move || {
+        if let Some(done) = cancelled.borrow_mut().take() {
+            done(None);
+        }
+    });
+    input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    input.set_oncancel(Some(on_cancel.as_ref().unchecked_ref()));
+    // The input lives as long as the page keeps its handlers.
+    on_change.forget();
+    on_cancel.forget();
+    input.click();
 }

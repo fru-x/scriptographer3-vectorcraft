@@ -93,9 +93,10 @@ pub(crate) fn effect_params(cx: &EffectCx, fields: &DialogFields) -> Vec<Param> 
     if warp_effect::is_warp(id) {
         return warp_effect::params(cx, fields);
     }
-    if let Some(plugin) = vectorcraft_plugins::effect::installed(id) {
+    // A plug-in's or script's effect's rows are its manifest's.
+    if let Some(manifest) = vectorcraft_effects::effect_manifest(id) {
         // With no rows every key passes through: the values the manifest's visibility reads.
-        return form::plugin_params(plugin.manifest(), &form::json_of(&[], fields));
+        return form::plugin_params(&manifest, &form::json_of(&[], fields));
     }
     match id {
         _ if vectorcraft_effects::is_adjustment(id) && !vectorcraft_effects::addons::color::is_color_effect(id) => effect_adjust::params(cx, fields),
@@ -283,6 +284,10 @@ pub(crate) fn label(id: &str) -> String {
     let name = vectorcraft_effects::effect_info(id).map(|i| i.label.trim_end_matches('…').to_string()).unwrap_or_else(|| id.to_string());
     if vectorcraft_plugins::effect::plugin_id(id).is_some() {
         return super::plugin::effect_name(id).unwrap_or(name);
+    }
+    // A script's effect's name is the one the script gives.
+    if vectorcraft_effects::script::script_type(id).is_some() {
+        return name;
     }
     crate::i18n::effect_name(crate::i18n::current(), id).unwrap_or(name)
 }

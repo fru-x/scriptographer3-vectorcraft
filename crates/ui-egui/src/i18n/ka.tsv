@@ -11399,3 +11399,46 @@ font-script	Japanese	იაპონური
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	ორიგინალის რედაქტირება პროგრამით:
 file-filter	Applications	აპლიკაციები
+	Patch Document	დოკუმენტის პატჩის გამოყენება
+	Run Script…	სკრიპტის გაშვება…
+	Stop Running Scripts	გაშვებული სკრიპტების შეჩერება
+	Evaluate Script	სკრიპტის შეფასება
+	New Script	ახალი სკრიპტი
+	Scriptographer Console	Scriptographer-ის კონსოლი
+	Scriptographer Tool	Scriptographer-ის ხელსაწყო
+	About Scriptographer	Scriptographer-ის შესახებ
+	About Scriptographer…	Scriptographer-ის შესახებ…
+	Paper.js Reference…	Paper.js-ის ცნობარი…
+	Scripting with Paper.js {version}	სკრიპტები Paper.js {version}-ით
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js — იურგ ლენი და ჯონათან პაკი
+	Choose Scripts Folder…	სკრიპტების საქაღალდის არჩევა…
+	Choose the folder your scripts are in.	აირჩიეთ საქაღალდე, სადაც თქვენი სკრიპტებია.
+	Clear Console	კონსოლის გასუფთავება
+	Reload	ხელახლა ჩატვირთვა
+	Execute Script	სკრიპტის გაშვება
+	Edit Script…	სკრიპტის რედაქტირება…
+	Create a New Script…	ახალი სკრიპტის შექმნა…
+	Create New Folder…	ახალი საქაღალდის შექმნა…
+	Script Folders	სკრიპტების საქაღალდეები
+	Manage Script Folders…	სკრიპტების საქაღალდეების მართვა…
+	Add Folder…	საქაღალდის დამატება…
+	New Folder	ახალი საქაღალდე
+	Show / Hide Console	კონსოლის ჩვენება / დამალვა
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	სკრიპტების გაშვებას დესკტოპის აპი სჭირდება
+@msg	choose a scripts folder first	ჯერ აირჩიეთ სკრიპტების საქაღალდე
+@msg	the script's document is closed	სკრიპტის დოკუმენტი დახურულია
+@msg	{_1} already exists	{_1} უკვე არსებობს
+@msg	{name}: not a file name	{name}: ფაილის სახელი არ არის
+@msg	missing code	კოდი აკლია
+@msg	too many untitled scripts	ზედმეტად ბევრი უსათაურო სკრიპტი
+@msg	missing path	ბილიკი აკლია
+@msg	too many new folders	ზედმეტად ბევრი ახალი საქაღალდე
+	The script asks for a file to open.	სკრიპტი ითხოვს გასახსნელ ფაილს.
+	The script asks where to save a file.	სკრიპტი გეკითხებათ, სად შეინახოს ფაილი.
+	The script asks for a folder.	სკრიპტი ითხოვს საქაღალდეს.
+	“{name}” isn't responding	„{name}“ არ პასუხობს
+	The script hasn't finished its work. You can wait for it, or stop it.	სკრიპტს სამუშაო ჯერ არ დაუსრულებია. შეგიძლიათ დაელოდოთ ან შეაჩეროთ.
+	Wait	ლოდინი
+	Examples	მაგალითები
+	My Scripts	ჩემი სკრიპტები

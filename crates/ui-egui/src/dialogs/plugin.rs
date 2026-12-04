@@ -233,7 +233,7 @@ fn is_anchor(it: &Node, key: &str) -> bool {
 /// an anchor; `None` for an item that lists a plug-in.
 fn own_key(it: &Node) -> Option<&str> {
     match it {
-        Node::Item(i) if !crate::menus::lists_plugin(&i.command.id, &i.command.params) => Some(anchor_key(&i.label)),
+        Node::Item(i) if !crate::menus::lists_plugin_or_script(&i.command.id, &i.command.params) => Some(anchor_key(&i.label)),
         Node::Submenu { label, children, .. } if !crate::menus::holds_plugin_commands(children) => Some(anchor_key(label)),
         _ => None,
     }
@@ -384,10 +384,20 @@ pub fn open_with_menu() -> Vec<Node> {
     if items.is_empty() { vec![placeholder(NO_IMPORTERS)] } else { items }
 }
 
-/// Effect › Plug-ins: the live-effect plug-ins, each with its commands if it has any (`None`
-/// while none is installed). Effects without options apply at once, as built-in ones do.
+/// Effect › Plug-ins: the live-effect plug-ins (`None` while none is installed).
 pub fn effect_menu() -> Option<Node> {
-    let items: Vec<Node> = vectorcraft_effects::plugin_effects()
+    effects_menu("Plug-ins", vectorcraft_effects::plugin_effects())
+}
+
+/// Effect › Scriptographer: the effects running scripts define (`None` while none does).
+pub fn script_effect_menu() -> Option<Node> {
+    effects_menu("Scriptographer", vectorcraft_effects::script_effects())
+}
+
+/// The submenu `name` of `effects` (`None` without any), a plug-in's with its commands if it has
+/// any. Effects without options apply at once, as built-in ones do.
+fn effects_menu(name: &'static str, effects: Vec<vectorcraft_effects::EffectInfo>) -> Option<Node> {
+    let items: Vec<Node> = effects
         .into_iter()
         .map(|e| {
             let label = effect_item_label(&e);
@@ -401,7 +411,7 @@ pub fn effect_menu() -> Option<Node> {
             }
         })
         .collect();
-    (!items.is_empty()).then_some(sub("Plug-ins", items))
+    (!items.is_empty()).then_some(sub(name, items))
 }
 
 /// The open filter, export or import dialog: its id on the host and what the app keeps beside it.

@@ -902,6 +902,8 @@ impl VectorcraftApp {
     /// and the tool remembered for the toolbar group and for the Touch workspace's drawing mode
     /// stays as it was.
     pub(crate) fn try_select_tool(&mut self, id: &str) -> Result<(), String> {
+        // The app's tool takes over from the Scriptographer Tool.
+        self.scripts.deselect_tool();
         let back = self.ui.brush_key_color_pick.as_ref().map(|pick| pick.back.clone());
         crate::dialogs::brush_art_options::end_key_color_pick(self, false);
         // The tip of a pen whose eraser end selected the Eraser doesn't undo this choice, and

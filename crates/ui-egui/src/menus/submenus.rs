@@ -193,6 +193,7 @@ pub(super) fn effect_menu(svg_filters: &[String]) -> Vec<Node> {
     }
     // Live-effect plug-ins close the vector effects.
     out.extend(crate::dialogs::plugin::effect_menu());
+    out.extend(crate::dialogs::plugin::script_effect_menu());
     let raster: Vec<Node> = RASTER_MENUS
         .iter()
         .filter_map(|(name, path)| {

@@ -11091,3 +11091,46 @@ breakText	Glyphs	Glyphs
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Origineel bewerken met:
 file-filter	Applications	Programma’s
+	Patch Document	Documentpatch toepassen
+	Run Script…	Script uitvoeren…
+	Stop Running Scripts	Actieve scripts stoppen
+	Evaluate Script	Script evalueren
+	New Script	Nieuw script
+	Scriptographer Console	Scriptographer-console
+	Scriptographer Tool	Scriptographer-gereedschap
+	About Scriptographer	Over Scriptographer
+	About Scriptographer…	Over Scriptographer…
+	Paper.js Reference…	Paper.js-naslag…
+	Scripting with Paper.js {version}	Scripts met Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js door Jürg Lehni en Jonathan Puckey
+	Choose Scripts Folder…	Scriptmap kiezen…
+	Choose the folder your scripts are in.	Kies de map waarin je scripts staan.
+	Clear Console	Console wissen
+	Reload	Opnieuw laden
+	Execute Script	Script uitvoeren
+	Edit Script…	Script bewerken…
+	Create a New Script…	Nieuw script maken…
+	Create New Folder…	Nieuwe map maken…
+	Script Folders	Scriptmappen
+	Manage Script Folders…	Scriptmappen beheren…
+	Add Folder…	Map toevoegen…
+	New Folder	Nieuwe map
+	Show / Hide Console	Console tonen / verbergen
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Scripts uitvoeren heeft de desktop-app nodig
+@msg	choose a scripts folder first	kies eerst een scriptmap
+@msg	the script's document is closed	het document van het script is gesloten
+@msg	{_1} already exists	{_1} bestaat al
+@msg	{name}: not a file name	{name}: geen bestandsnaam
+@msg	missing code	code ontbreekt
+@msg	too many untitled scripts	te veel naamloze scripts
+@msg	missing path	pad ontbreekt
+@msg	too many new folders	te veel nieuwe mappen
+	The script asks for a file to open.	Het script vraagt om een bestand om te openen.
+	The script asks where to save a file.	Het script vraagt waar het een bestand moet bewaren.
+	The script asks for a folder.	Het script vraagt om een map.
+	“{name}” isn't responding	„{name}” reageert niet
+	The script hasn't finished its work. You can wait for it, or stop it.	Het script is nog niet klaar met zijn werk. Je kunt erop wachten of het stoppen.
+	Wait	Wachten
+	Examples	Voorbeelden
+	My Scripts	Mijn scripts

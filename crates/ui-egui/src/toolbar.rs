@@ -369,7 +369,8 @@ fn strip_tools(app: &VectorcraftApp, parent: &Owner, first: &str) -> Vec<&'stati
 pub(crate) fn dock_grid(app: &VectorcraftApp, owner: &Owner) -> DockGrid {
     let cells = match owner {
         Owner::Strip(parent, first) => strip_tools(app, parent, first).len(),
-        Owner::Tools => groups_of(app, owner).len(),
+        // And the Scriptographer Tool's slot, once a tool script is assigned to it.
+        Owner::Tools => groups_of(app, owner).len() + usize::from(app.scripts.tool().is_some()),
         Owner::Toolbar(id) => groups_of(app, owner).len() + 1 + bar_of(&app.ui, *id).map_or(0, |bar| bar.commands.len()),
     };
     DockGrid::rail(cells).density(rail_density(app, owner))
@@ -627,17 +628,20 @@ impl RailInputs {
     fn of(app: &VectorcraftApp, owner: &Owner) -> Option<RailInputs> {
         let lang = crate::i18n::current();
         let (source, last_used) = match owner {
-            Owner::Tools => (SlotSource { strip: false, lang, groups: slots(app) }, app.ui.tools_last_used.clone()),
+            Owner::Tools => {
+                let script_tool = app.scripts.tool().is_some();
+                (SlotSource { strip: false, lang, groups: slots(app), script_tool }, app.ui.tools_last_used.clone())
+            }
             Owner::Toolbar(id) => {
                 let bar = bar_of(&app.ui, *id)?;
                 let groups = groups_of(app, owner).into_iter().map(|g| (None, g)).collect();
-                (SlotSource { strip: false, lang, groups }, bar.last_used.clone())
+                (SlotSource { strip: false, lang, groups, script_tool: false }, bar.last_used.clone())
             }
             // One slot per tool, so a strip has no flyouts. A group no longer in the toolbar draws
             // nothing; `keep_strips` closes its panel.
             Owner::Strip(parent, first) => {
                 let groups = vec![(None, strip_tools(app, parent, first))];
-                (SlotSource { strip: true, lang, groups }, Default::default())
+                (SlotSource { strip: true, lang, groups, script_tool: false }, Default::default())
             }
         };
         let located = locate::wanted(&app.ui, &Home::Rail(owner));
@@ -645,7 +649,8 @@ impl RailInputs {
             name: owner.name(&|id| bar_of(&app.ui, id).map(|bar| bar.name.clone()))?,
             source,
             last_used,
-            current: app.session.tool_id(),
+            // The Scriptographer Tool is the current tool while its tool script has the canvas.
+            current: if app.scripts.active_tool().is_some() { crate::scripts::TOOL_SLOT } else { app.session.tool_id() },
             cards: card::Cards::new(app),
             opens: opens(app, owner),
             reveal: located.is_some() && locate::reveals(&app.ui),
@@ -666,13 +671,18 @@ struct SlotSource {
     lang: crate::i18n::Lang,
     /// Each slot's caption and tools.
     groups: Vec<(Option<&'static str>, Vec<&'static str>)>,
+    /// The Tools panel's rail ends with the Scriptographer Tool's slot once a tool script is
+    /// assigned to it.
+    script_tool: bool,
 }
 
 impl SlotSource {
     /// The rail's slots for these groups.
     fn slots(&self) -> Vec<ToolSlot<String>> {
         if !self.strip {
-            return rail_slots(&self.groups);
+            let mut slots = rail_slots(&self.groups);
+            slots.extend(self.script_tool.then(crate::scripts::tool_slot));
+            return slots;
         }
         #[cfg(test)]
         SLOT_BUILDS.with(|n| n.set(n.get() + self.groups.len()));
@@ -803,12 +813,16 @@ fn show_rail(app: &mut VectorcraftApp, ui: &mut Ui, owner: Owner, at: GroupAt, m
         // The native footer opener follows the same drawer, focus and customization path.
         out.edit_toolbar = tools_edit;
     }
-    if let Some(tool) = out.select.as_deref().filter(|tool| *tool != app.session.tool_id()) {
+    if out.select.as_deref() == Some(crate::scripts::TOOL_SLOT) {
+        app.scripts.select_tool();
+    } else if let Some(tool) = out.select.as_deref().filter(|tool| *tool != app.session.tool_id()) {
         // Not an error to report: a tool the command refuses stays unselected.
         app.run("tool.select", json!({ "tool": tool })).ok();
     }
     // A refusal, such as the one while the Home screen covers the document, is shown in the status bar.
-    if let Some(tool) = &out.double_clicked {
+    if out.double_clicked.as_deref() == Some(crate::scripts::TOOL_SLOT) {
+        crate::scripts::edit_tool_options(app);
+    } else if let Some(tool) = &out.double_clicked {
         double_click_options(app, tool);
     }
     if out.edit_toolbar.as_ref().is_some_and(|button| button.clicked()) {

@@ -9329,3 +9329,46 @@ breakText	Glyphs	Merkit
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Muokkaa alkuperäistä sovelluksella:
 file-filter	Applications	Sovellukset
+	Patch Document	Käytä asiakirjan korjausta
+	Run Script…	Suorita komentosarja…
+	Stop Running Scripts	Pysäytä käynnissä olevat komentosarjat
+	Evaluate Script	Arvioi komentosarja
+	New Script	Uusi komentosarja
+	Scriptographer Console	Scriptographer-konsoli
+	Scriptographer Tool	Scriptographer-työkalu
+	About Scriptographer	Tietoja Scriptographerista
+	About Scriptographer…	Tietoja Scriptographerista…
+	Paper.js Reference…	Paper.js-viiteopas…
+	Scripting with Paper.js {version}	Komentosarjat Paper.js:llä {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js: Jürg Lehni ja Jonathan Puckey
+	Choose Scripts Folder…	Valitse komentosarjakansio…
+	Choose the folder your scripts are in.	Valitse kansio, jossa komentosarjasi ovat.
+	Clear Console	Tyhjennä konsoli
+	Reload	Lataa uudelleen
+	Execute Script	Suorita komentosarja
+	Edit Script…	Muokkaa komentosarjaa…
+	Create a New Script…	Luo uusi komentosarja…
+	Create New Folder…	Luo uusi kansio…
+	Script Folders	Komentosarjakansiot
+	Manage Script Folders…	Hallitse komentosarjakansioita…
+	Add Folder…	Lisää kansio…
+	New Folder	Uusi kansio
+	Show / Hide Console	Näytä / piilota konsoli
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Komentosarjojen suorittaminen vaatii työpöytäsovelluksen
+@msg	choose a scripts folder first	valitse ensin komentosarjakansio
+@msg	the script's document is closed	komentosarjan asiakirja on suljettu
+@msg	{_1} already exists	{_1} on jo olemassa
+@msg	{name}: not a file name	{name}: ei ole tiedostonimi
+@msg	missing code	koodi puuttuu
+@msg	too many untitled scripts	liikaa nimettömiä komentosarjoja
+@msg	missing path	polku puuttuu
+@msg	too many new folders	liikaa uusia kansioita
+	The script asks for a file to open.	Komentosarja pyytää avattavaa tiedostoa.
+	The script asks where to save a file.	Komentosarja kysyy, minne tiedosto tallennetaan.
+	The script asks for a folder.	Komentosarja pyytää kansiota.
+	“{name}” isn't responding	”{name}” ei vastaa
+	The script hasn't finished its work. You can wait for it, or stop it.	Komentosarja ei ole saanut työtään valmiiksi. Voit odottaa sitä tai pysäyttää sen.
+	Wait	Odota
+	Examples	Esimerkit
+	My Scripts	Omat komentosarjat

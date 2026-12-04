@@ -9126,3 +9126,46 @@ file-filter	Applications	Приложения
 @msg	turn on at least one side	включете поне една страна
 @msg	with no hem and no grommets there is nothing to mark	без подгъв и без капси няма нищо за маркиране
 @msg	{saving} failed: {e}	{saving} неуспешно: {e}
+	Patch Document	Прилагане на корекция към документа
+	Run Script…	Изпълнение на скрипт…
+	Stop Running Scripts	Спиране на работещите скриптове
+	Evaluate Script	Изчисляване на скрипт
+	New Script	Нов скрипт
+	Scriptographer Console	Конзола на Scriptographer
+	Scriptographer Tool	Инструмент на Scriptographer
+	About Scriptographer	За Scriptographer
+	About Scriptographer…	За Scriptographer…
+	Paper.js Reference…	Справочник на Paper.js…
+	Scripting with Paper.js {version}	Скриптове с Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js от Юрг Лени и Джонатан Пъки
+	Choose Scripts Folder…	Избор на папка със скриптове…
+	Choose the folder your scripts are in.	Изберете папката, в която са скриптовете ви.
+	Clear Console	Изчистване на конзолата
+	Reload	Презареждане
+	Execute Script	Изпълнение на скрипт
+	Edit Script…	Редактиране на скрипт…
+	Create a New Script…	Създаване на нов скрипт…
+	Create New Folder…	Създаване на нова папка…
+	Script Folders	Папки със скриптове
+	Manage Script Folders…	Управление на папките със скриптове…
+	Add Folder…	Добавяне на папка…
+	New Folder	Нова папка
+	Show / Hide Console	Показване / скриване на конзолата
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Изпълнението на скриптове изисква настолното приложение
+@msg	choose a scripts folder first	първо изберете папка със скриптове
+@msg	the script's document is closed	документът на скрипта е затворен
+@msg	{_1} already exists	{_1} вече съществува
+@msg	{name}: not a file name	{name}: не е име на файл
+@msg	missing code	липсва код
+@msg	too many untitled scripts	твърде много скриптове без име
+@msg	missing path	липсва път
+@msg	too many new folders	твърде много нови папки
+	The script asks for a file to open.	Скриптът иска файл за отваряне.
+	The script asks where to save a file.	Скриптът пита къде да запише файл.
+	The script asks for a folder.	Скриптът иска папка.
+	“{name}” isn't responding	„{name}“ не отговаря
+	The script hasn't finished its work. You can wait for it, or stop it.	Скриптът не е завършил работата си. Можете да го изчакате или да го спрете.
+	Wait	Изчакване
+	Examples	Примери
+	My Scripts	Моите скриптове

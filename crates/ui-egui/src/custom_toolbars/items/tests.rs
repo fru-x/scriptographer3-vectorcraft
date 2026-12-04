@@ -585,7 +585,8 @@ fn rows_that_list_the_users_own_things_are_left_out() {
         crate::scripts_menu::COMMAND,
         crate::dialogs::perspective_presets::SLOT,
     ];
-    let odd: Vec<_> = out.iter().filter(|c| !families.iter().any(|f| c.id.starts_with(f)) && !menus::lists_plugin(&c.id, &c.params)).collect();
+    let odd: Vec<_> =
+        out.iter().filter(|c| !families.iter().any(|f| c.id.starts_with(f)) && !menus::lists_plugin_or_script(&c.id, &c.params)).collect();
     assert!(odd.is_empty(), "{odd:?}");
     let items = menu_bar_items();
     assert!(items.items.iter().any(|item| item.command.params == json!({"size": 12})), "Type › Size is held");

@@ -11125,3 +11125,46 @@ swatch	Yellow Green	Verde-amarelado
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Editar original com:
 file-filter	Applications	Aplicativos
+	Patch Document	Aplicar patch ao documento
+	Run Script…	Executar script…
+	Stop Running Scripts	Parar scripts em execução
+	Evaluate Script	Avaliar script
+	New Script	Novo script
+	Scriptographer Console	Console do Scriptographer
+	Scriptographer Tool	Ferramenta Scriptographer
+	About Scriptographer	Sobre o Scriptographer
+	About Scriptographer…	Sobre o Scriptographer…
+	Paper.js Reference…	Referência do Paper.js…
+	Scripting with Paper.js {version}	Scripts com Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js por Jürg Lehni e Jonathan Puckey
+	Choose Scripts Folder…	Escolher pasta de scripts…
+	Choose the folder your scripts are in.	Escolha a pasta onde estão seus scripts.
+	Clear Console	Limpar console
+	Reload	Recarregar
+	Execute Script	Executar script
+	Edit Script…	Editar script…
+	Create a New Script…	Criar um novo script…
+	Create New Folder…	Criar nova pasta…
+	Script Folders	Pastas de scripts
+	Manage Script Folders…	Gerenciar pastas de scripts…
+	Add Folder…	Adicionar pasta…
+	New Folder	Nova pasta
+	Show / Hide Console	Mostrar / ocultar console
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Executar scripts exige o aplicativo para desktop
+@msg	choose a scripts folder first	escolha primeiro uma pasta de scripts
+@msg	the script's document is closed	o documento do script está fechado
+@msg	{_1} already exists	{_1} já existe
+@msg	{name}: not a file name	{name}: não é um nome de arquivo
+@msg	missing code	código ausente
+@msg	too many untitled scripts	scripts sem título demais
+@msg	missing path	caminho ausente
+@msg	too many new folders	pastas novas demais
+	The script asks for a file to open.	O script pede um arquivo para abrir.
+	The script asks where to save a file.	O script pergunta onde salvar um arquivo.
+	The script asks for a folder.	O script pede uma pasta.
+	“{name}” isn't responding	“{name}” não está respondendo
+	The script hasn't finished its work. You can wait for it, or stop it.	O script ainda não terminou o trabalho. Você pode esperar por ele ou pará-lo.
+	Wait	Esperar
+	Examples	Exemplos
+	My Scripts	Meus scripts

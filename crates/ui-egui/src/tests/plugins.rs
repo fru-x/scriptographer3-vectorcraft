@@ -706,7 +706,7 @@ fn desktop_items_of_placeable_menus_are_known_to_the_engine() {
         };
         for it in items {
             let (label, reserved) = match it {
-                menus::Node::Item(i) if !menus::lists_plugin(&i.command.id, &i.command.params) => {
+                menus::Node::Item(i) if !menus::lists_plugin_or_script(&i.command.id, &i.command.params) => {
                     let reserved = if i.platforms == craft::menu::Platforms::WEB { WEB_MENU_ITEMS } else { DESKTOP_MENU_ITEMS };
                     (i.label.as_str(), reserved)
                 }
