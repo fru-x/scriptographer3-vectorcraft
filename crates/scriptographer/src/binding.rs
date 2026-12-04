@@ -116,6 +116,20 @@ pub trait Documents<E: Engine> {
     /// Makes artboard `index` of the active document its project's `activeArtboard`.
     fn set_artboard(&mut self, index: usize);
 
+    /// Gives `scope`'s project the document window's view, `view` (its size, and its transform
+    /// from the document, as `view.matrix`), and the document's current layer, `layer`, as its
+    /// `activeLayer`, so a script sees what the window shows and adds to that layer.
+    fn set_window(&mut self, scope: &Scope<E::Handle>, view: Option<&crate::overlay::View>, layer: Option<NodeId>) -> Result<(), Error>;
+
+    /// What the script changed of what [`Documents::set_window`] gave `scope`'s project: the view's
+    /// transform, when it differs from `view`'s, and its active layer, when it isn't `layer`.
+    fn window_changes(
+        &mut self,
+        scope: &Scope<E::Handle>,
+        view: Option<&crate::overlay::View>,
+        layer: Option<NodeId>,
+    ) -> Result<(Option<[f64; 6]>, Option<NodeId>), Error>;
+
     /// The active document, as it was when its project last caught up with it.
     fn document(&self) -> Option<Arc<Document>>;
 
@@ -306,6 +320,55 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         }
     }
 
+    fn set_window(&mut self, scope: &Scope<E::Handle>, view: Option<&crate::overlay::View>, layer: Option<NodeId>) -> Result<(), Error> {
+        let paper = self.paper().clone();
+        self.engine().with_call(|call| {
+            let project = object(call, scope.handle(), "project")?;
+            if let Some(view) = view {
+                let target = object(call, &project, "view")?;
+                let size = object(call, &paper, "Size")?;
+                let size = call.construct(&size, &[Value::Number(view.width), Value::Number(view.height)])?;
+                call.set(&target, "viewSize", &size)?;
+                let matrix = object(call, &paper, "Matrix")?;
+                let matrix = call.construct(&matrix, &view.matrix.map(Value::Number))?;
+                call.set(&target, "matrix", &matrix)?;
+            }
+            if let Some(layer) = layer.and_then(|layer| layer_of(call, &project, layer).transpose()) {
+                method(call, &layer?, "activate", &[])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn window_changes(
+        &mut self,
+        scope: &Scope<E::Handle>,
+        view: Option<&crate::overlay::View>,
+        layer: Option<NodeId>,
+    ) -> Result<(Option<[f64; 6]>, Option<NodeId>), Error> {
+        self.engine().with_call(|call| {
+            let project = object(call, scope.handle(), "project")?;
+            let mut matrix = None;
+            if let Some(view) = view {
+                let target = object(call, &project, "view")?;
+                let now = object(call, &target, "matrix")?;
+                let mut values = [0.0; 6];
+                for (value, name) in values.iter_mut().zip(["a", "b", "c", "d", "tx", "ty"]) {
+                    *value = number(call.get(&now, name)?);
+                }
+                matrix = values.iter().zip(view.matrix).any(|(now, was)| (now - was).abs() > 1e-9).then_some(values);
+            }
+            let active = match call.get(&project, "activeLayer")? {
+                Value::Js(active) => match call.get(&active, "key")? {
+                    Value::Number(key) => Some(NodeId(key as u64)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            Ok((matrix, active.filter(|active| Some(*active) != layer)))
+        })
+    }
+
     fn document(&self) -> Option<Arc<Document>> {
         state(&self.host().borrow()).ok()?.binding.active().map(|b| b.doc.clone())
     }
@@ -313,6 +376,20 @@ impl<E: Engine> Documents<E> for Runtime<E> {
     fn active_project(&self) -> Option<E::Handle> {
         state(&self.host().borrow()).ok()?.binding.active().map(|b| b.project.clone())
     }
+}
+
+/// The layer of `project` whose key is `layer`, if it has it.
+fn layer_of<H: Clone>(call: &mut dyn Call<H>, project: &H, layer: NodeId) -> Result<Option<H>, Error> {
+    let layers = object(call, project, "layers")?;
+    let count = number(call.get(&layers, "length")?) as usize;
+    for i in 0..count {
+        if let Value::Js(candidate) = call.get(&layers, &i.to_string())?
+            && matches!(call.get(&candidate, "key")?, Value::Number(key) if key as u64 == layer.0)
+        {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 /// A project for the document `uid`: the scope's own for the first document, a new one with a
