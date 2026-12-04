@@ -1056,6 +1056,20 @@ fn only_a_script_named_init_runs_by_itself() {
     assert!(log.contains(&"ready") && !log.contains(&"helper"), "{log:?}");
 }
 
+/// An `__init__` script that fails says which one it was: its folder's name in the panel and its
+/// path in that folder, not just its file name.
+#[test]
+fn a_failing_init_script_says_which_folder_it_is_in() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-error");
+    std::fs::create_dir_all(folder.0.join("Sub")).unwrap();
+    std::fs::write(folder.0.join("Sub").join("__init__.js"), "throw new Error('boom')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+    let errors: Vec<&str> = app.scripts.log().iter().filter(|l| l.error).map(|l| l.text.as_str()).collect();
+    assert!(errors.iter().any(|e| e.starts_with("Mine/Sub/__init__.js:")), "{errors:?}");
+}
+
 /// A folder the panel hides, with a `.` or a `__`, holds no init scripts: nothing runs from what
 /// the panel can't show.
 #[test]
