@@ -881,6 +881,31 @@ fn the_scripts_folder_is_listed_again_when_the_app_comes_to_the_front() {
     assert_eq!(scripts(&mut app), 2, "back in front, listed again");
 }
 
+/// Listing the folders again, as the app does when it comes to the front, reads and parses only
+/// the scripts whose file changed: an edited one shows its new mark, the rest are not read again.
+#[test]
+fn listing_the_scripts_again_reads_only_the_ones_that_changed() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("tool-cache");
+    std::fs::write(folder.0.join("plain.js"), "console.log('hi')").unwrap();
+    std::fs::write(folder.0.join("tool.js"), "function onMouseDown() {}").unwrap();
+    let folders = [folder.script_folder("Mine")];
+    let listed = |app: &mut VectorcraftApp| match &app.scripts.tree(&folders, true)[0].kind {
+        crate::scripts::EntryKind::Folder(children) => {
+            children.iter().map(|c| (c.name.clone(), matches!(c.kind, crate::scripts::EntryKind::Script { tool: true }))).collect::<Vec<_>>()
+        }
+        _ => panic!(),
+    };
+    let marks = [("plain.js".to_owned(), false), ("tool.js".to_owned(), true)];
+    assert_eq!(listed(&mut app), marks);
+    assert_eq!(app.scripts.tool_reads(), 2, "both read the first time");
+    assert_eq!(listed(&mut app), marks, "listed again");
+    assert_eq!(app.scripts.tool_reads(), 2, "unchanged: not read again");
+    std::fs::write(folder.0.join("plain.js"), "function onKeyDown() {}").unwrap();
+    assert_eq!(listed(&mut app), [("plain.js".to_owned(), true), ("tool.js".to_owned(), true)], "the edit shows");
+    assert_eq!(app.scripts.tool_reads(), 3, "only the changed one is read");
+}
+
 /// A folder for a test, removed when dropped.
 struct TempFolder(std::path::PathBuf);
 

@@ -20,12 +20,12 @@
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, NodeId, Selection};
@@ -72,6 +72,10 @@ pub struct Scripts {
     /// The scripts folder as last listed, with the folder it lists. Dropped when the app comes to
     /// the front, as scripts may have been added, renamed or edited elsewhere meanwhile.
     tree: Option<(Vec<ScriptFolder>, Vec<Entry>)>,
+    /// What `is_tool` said of the scripts it read, and the `(modified, length)` it said it for:
+    /// listing the folders again, as the app does when it comes to the front, reads only the
+    /// scripts that changed.
+    tools: ToolCache,
     /// A script or folder just created, for the panel to select.
     created: Option<PathBuf>,
     /// Whether the app had the focus at the last frame.
@@ -369,7 +373,8 @@ impl Scripts {
                 .filter(|f| f.visible && Path::new(&f.path).is_dir())
                 .map(|f| {
                     let path = PathBuf::from(&f.path);
-                    Entry { name: f.name.clone(), kind: EntryKind::Folder(list(&path, 1, &mut count)), path }
+                    let children = list(&path, 1, &mut count, &mut self.tools);
+                    Entry { name: f.name.clone(), kind: EntryKind::Folder(children), path }
                 })
                 .collect();
             self.tree = Some((folders.to_vec(), roots));
@@ -382,14 +387,66 @@ impl Scripts {
         self.tree = None;
     }
 
+    /// How many scripts listing the folders read and parsed, so a test can check that listing them
+    /// again, unchanged, reads none.
+    #[cfg(test)]
+    pub(crate) fn tool_reads(&self) -> usize {
+        self.tools.reads
+    }
+
     /// The script or folder just created, once.
     pub(crate) fn take_created(&mut self) -> Option<PathBuf> {
         self.created.take()
     }
 }
 
+/// What `is_tool` said of a script, with the file's modified time and length it said it for.
+struct CachedTool {
+    stamp: (SystemTime, u64),
+    tool: bool,
+}
+
+/// What `is_tool` said of the scripts it read, by path: a listing reads and parses only a script
+/// that is new or whose file changed, so listing the folders again, as the app does when it comes
+/// to the front, costs no reads. An edit that keeps a file's length and modified time, as a
+/// filesystem with a coarse timestamp can, keeps its old mark until the file is touched or renamed.
+#[derive(Default)]
+struct ToolCache {
+    tools: HashMap<PathBuf, CachedTool>,
+    /// How many scripts were read and parsed: a listing that reads none again leaves it alone.
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl ToolCache {
+    /// Whether the script at `path` is a tool. A file whose details can't be read, as in the web
+    /// build, which has no filesystem, is read every time, as it was before.
+    fn tool(&mut self, path: &Path) -> bool {
+        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+        if let Some((modified, len)) = stamp {
+            if let Some(cached) = self.tools.get(path).filter(|c| c.stamp == (modified, len)) {
+                return cached.tool;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        let tool = std::fs::read_to_string(path).is_ok_and(|source| is_tool(&source));
+        if let Some((modified, len)) = stamp {
+            self.tools.insert(path.to_path_buf(), CachedTool { stamp: (modified, len), tool });
+        }
+        // The panel lists at most `MAX_ENTRIES`; a cache well past that only holds scripts from
+        // folders it no longer lists, so it starts over.
+        if self.tools.len() > MAX_ENTRIES * 2 {
+            self.tools.clear();
+        }
+        tool
+    }
+}
+
 /// The folders and scripts in `folder`, folders first, each sorted by name.
-fn list(folder: &Path, depth: usize, count: &mut usize) -> Vec<Entry> {
+fn list(folder: &Path, depth: usize, count: &mut usize, tools: &mut ToolCache) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -404,10 +461,10 @@ fn list(folder: &Path, depth: usize, count: &mut usize) -> Vec<Entry> {
             }
             *count += 1;
             if path.is_dir() {
-                let children = if depth < MAX_DEPTH { list(&path, depth + 1, count) } else { Vec::new() };
+                let children = if depth < MAX_DEPTH { list(&path, depth + 1, count, tools) } else { Vec::new() };
                 Some(Entry { name, path, kind: EntryKind::Folder(children) })
             } else if path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                let tool = std::fs::read_to_string(&path).is_ok_and(|source| is_tool(&source));
+                let tool = tools.tool(&path);
                 Some(Entry { name, path, kind: EntryKind::Script { tool } })
             } else {
                 None
