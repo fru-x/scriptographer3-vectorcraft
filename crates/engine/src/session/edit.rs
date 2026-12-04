@@ -411,12 +411,15 @@ impl Session {
     /// another dialog began (it builds its preview from commands), for typing in progress
     /// ([`Session::edit`] keeps it as a step of its own), for the Quick Pen (an edit made outside
     /// it ends the path it draws), and for a copy made with `object.transform` during a drag that
-    /// copies (it copies the document as the drag's move left it). A command that settles,
-    /// commits or cancels the interaction, or that hands the active tool actions to apply, gets it
-    /// back first ([`Session::put_back_interaction`]), as it found it.
+    /// copies (it copies the document as the drag's move left it), and for `document.patch`, which
+    /// applies beneath the interaction itself, keeping what the interaction changed
+    /// ([`cmd::patch`]): set aside, a drag would move again what a patch wrote back as the drag had
+    /// moved it. A command that settles, commits or cancels the interaction, or that hands the
+    /// active tool actions to apply, gets it back first ([`Session::put_back_interaction`]), as it
+    /// found it.
     pub(crate) fn outside_interaction(&mut self, id: &str, params: &Value, f: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
         let dialog = self.active().and_then(|st| st.interaction.as_ref()).is_some_and(|it| it.dialog);
-        if cmd::typing_in_progress(self) || (!dialog && self.tool_id() == vectorcraft_tools::quickpen::ID) {
+        if cmd::typing_in_progress(self) || (!dialog && self.tool_id() == vectorcraft_tools::quickpen::ID) || id == cmd::patch::CMD {
             return f(self);
         }
         let Some(st) = self.active_mut() else { return f(self) };

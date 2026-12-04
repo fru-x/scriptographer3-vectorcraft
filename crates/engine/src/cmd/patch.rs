@@ -13,7 +13,7 @@ use super::patterncmds::PatternOptions;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
-const CMD: &str = "document.patch";
+pub(crate) const CMD: &str = "document.patch";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
