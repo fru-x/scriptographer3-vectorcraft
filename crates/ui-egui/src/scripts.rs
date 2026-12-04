@@ -543,11 +543,13 @@ fn defines(code: &str, name: &str) -> bool {
 /// `ui.scriptographerRun`: run the script at `path`, or the file the user picks. A script that is still
 /// working after a moment goes on on its own: `started` instead of its result.
 pub(crate) fn run(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> {
-    run_with(app, p, false)
+    run_with(app, p, false, None)
 }
 
-/// [`run`], with `init` marking one of the folders' `__init__` scripts: it runs once.
-fn run_with(app: &mut VectorcraftApp, p: &Value, init: bool) -> Result<Value, String> {
+/// [`run`], with `init` marking one of the folders' `__init__` scripts: it runs once. `name` is
+/// what the log says of an `__init__` script: its folder's name in the panel and its path in that
+/// folder; a script the user runs goes by its file name.
+fn run_with(app: &mut VectorcraftApp, p: &Value, init: bool, name: Option<String>) -> Result<Value, String> {
     if app.services.open_async.is_some() {
         return Err("Running scripts needs the desktop app".into());
     }
@@ -564,7 +566,7 @@ fn run_with(app: &mut VectorcraftApp, p: &Value, init: bool) -> Result<Value, St
     // As in Scriptographer, a script stops the ones that run, unless they set `script.keepAlive`,
     // and the tool script; run again, it replaces the one that runs from the same file.
     app.scripts.running.retain(|s| s.path.as_deref() != Some(&path) && (s.keep_alive || s.tool));
-    let mut script = start(app, file_name(&path), Some(path), source)?;
+    let mut script = start(app, name.unwrap_or_else(|| file_name(&path)), Some(path), source)?;
     script.init = init;
     let result = execute(app, &mut script, RUN_WAIT);
     let changed = !Arc::ptr_eq(&before, &app.session.doc().map_err(|e| e.to_string())?.doc);
@@ -758,9 +760,14 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
         let folders = app.ui.scriptographer_folders.clone();
         app.scripts.initialized = Some(listed);
         let mut count = 0;
-        for path in folders.iter().filter(|f| f.visible).flat_map(|f| init_scripts(Path::new(&f.path), 0, &mut count)) {
-            // A failing script says so in the log.
-            let _ = run_with(app, &json!({ "path": path.to_string_lossy() }), true);
+        for folder in folders.iter().filter(|f| f.visible) {
+            let root = Path::new(&folder.path);
+            for path in init_scripts(root, 0, &mut count) {
+                // A failing script says so in the log, under the folder's name and its path in it.
+                let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                let name = format!("{}/{relative}", folder.name);
+                let _ = run_with(app, &json!({ "path": path.to_string_lossy() }), true, Some(name));
+            }
         }
         notify(app, "onStartup");
     }
