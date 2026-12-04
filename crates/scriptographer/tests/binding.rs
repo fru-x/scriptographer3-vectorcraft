@@ -9,7 +9,7 @@ use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
-use vectorcraft_doc::{LiveShape, Node, NodeId, NodeKind};
+use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::{Documents, Engine, Runtime};
@@ -977,6 +977,38 @@ fn writes_images<E: Engine>() {
     let NodeKind::Image(image) = &node(&s, kept).kind else { panic!("an image") };
     assert_eq!((image.xf, &image.key), (xf, &key));
     assert_eq!(node(&s, kept).opacity, 0.5);
+}
+
+/// A linked image is a raster linked to its file's URL, whose pixels scripts read but can't write
+/// until they embed it. Its clones link to the file too; embedding keeps the pixels.
+fn links_images<E: Engine>() {
+    let (mut s, ..) = document();
+    let id = image(&mut s);
+    let mut linked = node(&s, id);
+    let NodeKind::Image(image) = &mut linked.kind else { panic!("an image") };
+    image.link = Some(LinkInfo::new("/Users/Jürg/Linked Files/pixels.png"));
+    s.execute("document.patch", &json!({ "replace": [linked] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var raster = project.getItemByKey({})\n\
+             console.log(raster.linked)\n\
+             try {{ raster.setPixel(0, 0, 'blue') }} catch (e) {{ console.log(e.message) }}\n\
+             raster.clone().position += [10, 0]\n\
+             raster.embed()",
+            id.0
+        ),
+    );
+    assert_eq!(output, ["file:///Users/J%C3%BCrg/Linked%20Files/pixels.png", "This image is linked to a file: call embed() first."]);
+    let link = |node: &Node| match &node.kind {
+        NodeKind::Image(image) => image.link.as_ref().map(|link| link.path.clone()),
+        _ => panic!("an image"),
+    };
+    assert_eq!(link(&node(&s, id)), None, "embedded");
+    assert_eq!(pixels(&s, id), [[255, 0, 0, 255], [0, 0, 255, 128]]);
+    let layer = s.active().unwrap().doc.layers[0].children().unwrap().to_vec();
+    let clone = layer.iter().find(|node| node.id != id && matches!(node.kind, NodeKind::Image(_))).unwrap();
+    assert_eq!(link(clone).as_deref(), Some("/Users/Jürg/Linked Files/pixels.png"));
 }
 
 /// The pixels of the image `id` shows, as `[r, g, b, a]` by row.
@@ -1959,6 +1991,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_images() {
                 super::writes_images::<$engine>();
+            }
+
+            #[test]
+            fn links_images() {
+                super::links_images::<$engine>();
             }
 
             #[test]
