@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates/scriptographer/runtime", "apps/*", "xtask"]
-default-members = ["crates/*", "crates/scriptographer/runtime", "apps/vectorcraft", "apps/vectorcraft-cli", "xtask"]
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["crates/*", "apps/vectorcraft", "apps/vectorcraft-cli", "xtask"]
 
 [workspace.package]
 version = "0.25.3"
@@ -105,7 +105,9 @@ vectorcraft-apischema = { path = "crates/apischema" }
 # The bounded reader of a native file's embedded preview.
 vectorcraft-quicklook = { path = "crates/quicklook" }
 vectorcraft-scriptographer = { path = "crates/scriptographer" }
-scriptographer-runtime = { path = "crates/scriptographer/runtime", default-features = false }
+# Scriptographer's runtime, shared with its other hosts, from scriptographer-core (a private repository:
+# git fetches it, with the credentials the system's git has, .cargo/config.toml).
+scriptographer-runtime = { git = "https://github.com/lehni/scriptographer-core", rev = "6e352f3d13679660a3b4d11e3be2d81c2835a823", default-features = false }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
@@ -128,11 +130,6 @@ wasmi = { version = "2.0.0", default-features = false, features = ["std", "valid
 wasmparser = { version = "0.228.0", default-features = false, features = ["std", "validate", "features"] }
 # Tests: WebAssembly text -> binary for the plug-in fixtures (Apache-2.0 WITH LLVM-exception).
 wat = "1.228"
-# Scripts: a pure-Rust JavaScript engine (Unlicense OR MIT) that builds for wasm32 too. Without
-# Temporal; with Annex B, which scripts written for browsers rely on.
-boa_engine = { version = "0.22", default-features = false, features = ["annex-b"] }
-# Scripts on desktop: V8 (MIT; V8 itself BSD-3-Clause), linked from prebuilt static libraries.
-v8 = "152.2"
 
 # rendering / formats
 # Without `text` (glyph runs, through glifo and a second skrifa): the renderer draws the outlines
@@ -250,6 +247,7 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a
 # the same property read: Scriptographer's lost move in the Boa engine), #5690 (a class field initializer
 # that set its class's static private field panicked) and #5691 (`this` in an arrow function nested in
 # another was lost), the last two hit by Paper.js 1.0. Drop it for the Boa release with the fixes.
+# Scriptographer's runtime (scriptographer-core) builds with it; Cargo applies only this workspace's.
 boa_engine = { git = "https://github.com/lehni/boa", rev = "4f81c0801ac0f0a2c1db3e6db40b733b6edc0f1c" }
 # color 0.3.3 (under peniko and vello) with the CSS parsing Scriptographer's canvas needs: legacy
 # hsl() with whitespace before its commas (linebender/color#232), legacy rgb() and hsl() as strict as

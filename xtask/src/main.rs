@@ -25,7 +25,6 @@ mod test_lint;
 mod ui_commands;
 mod version;
 mod web_fonts;
-mod wpt_corpus;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -66,11 +65,10 @@ commands:
                   no-bundled-fonts-tests
   shards          list the crates each shard tests; fails when a member is in no shard or in two,
                   or builds with other features in its shard than in the whole workspace
-  corpus [--download | --affinity | --scripts | --wpt]
+  corpus [--download | --affinity | --scripts]
                   show where test corpora live; --download fetches PngSuite into corpus/pngsuite,
                   --affinity the pinned public Affinity documents into corpus/affinity, --scripts
-                  the pinned public scripts of xtask/script-corpus.txt into corpus/scripts, --wpt
-                  the pinned web-platform-tests Scriptographer runs into corpus/wpt
+                  the pinned public scripts of xtask/script-corpus.txt into corpus/scripts
   bundle          build dist/VectorCraft.app (macOS) with assets/app-icon/vectorcraft.icns
   ico <out.ico> <png>...
                   pack PNGs into a Windows .ico (used by packaging/icons.sh)
@@ -87,9 +85,6 @@ commands:
   web-fonts       copy the craft-fonts faces in crates/text/web-fonts.txt into the web site, the
                   interface's startup and demand faces also under fonts/ui/ (the Trunk post_build
                   hook; a no-op without CRAFT_FONTS_DIR)
-  scriptographer-core <dir>
-                  copy Scriptographer's bundle from a clean scriptographer-core checkout into
-                  crates/scriptographer/core
 ";
 
 fn main() -> ExitCode {
@@ -125,7 +120,6 @@ fn main() -> ExitCode {
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("test262") => test262::run_suite(),
         Some("web-fonts") => web_fonts::run(&root()),
-        Some("scriptographer-core") => cmd_scriptographer_core(&rest),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
@@ -381,53 +375,6 @@ fn doctest_packages(crates: &[shards::Member]) -> Result<(), String> {
     let mut c = cargo();
     c.arg("test").args(shards::select(&crates)).arg("--doc");
     run(c, &format!("cargo test {shown} --doc"))
-}
-
-/// `cargo xtask scriptographer-core <dir>`: copies what the runtime loads from a checkout of
-/// scriptographer-core (`dist/`, `vendor/`, `NATIVES.md`, `LICENSE.txt`) into `crates/scriptographer/core`, and
-/// its commit into `COMMIT`. The checkout must be clean, so the commit names what was copied.
-fn cmd_scriptographer_core(rest: &[&str]) -> Result<(), String> {
-    let [from] = rest else { return Err(format!("usage: cargo xtask scriptographer-core <dir>\n\n{USAGE}")) };
-    let from = Path::new(from);
-    let git = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new("git").current_dir(from).args(args).output().map_err(|e| format!("git: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
-    if !git(&["status", "--porcelain"])?.is_empty() {
-        return Err(format!("{} has uncommitted changes", from.display()));
-    }
-    let commit = git(&["rev-parse", "HEAD"])?;
-    let to = root().join("crates/scriptographer/core");
-    for folder in ["dist", "vendor"] {
-        let target = to.join(folder);
-        if target.exists() {
-            std::fs::remove_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-        copy_dir(&from.join(folder), &target)?;
-    }
-    let copy = |name: &str| std::fs::copy(from.join(name), to.join(name)).map_err(|e| format!("{name}: {e}"));
-    copy("NATIVES.md")?;
-    copy("LICENSE.txt")?;
-    std::fs::write(to.join("COMMIT"), format!("{commit}\n")).map_err(|e| format!("COMMIT: {e}"))?;
-    eprintln!("copied scriptographer-core {commit}");
-    Ok(())
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
-        let path = entry.map_err(|e| format!("{}: {e}", from.display()))?.path();
-        let target = to.join(path.file_name().unwrap_or_default());
-        if path.is_dir() {
-            copy_dir(&path, &target)?;
-        } else {
-            std::fs::copy(&path, &target).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-    }
-    Ok(())
 }
 
 /// One `cargo xtask ci` step: its name and what it runs.
@@ -831,8 +778,7 @@ fn cmd_corpus_args(rest: &[&str]) -> Result<(), String> {
         ["--download"] => cmd_corpus(true),
         ["--affinity"] => affinity_corpus::fetch(),
         ["--scripts"] => script_corpus::fetch(),
-        ["--wpt"] => wpt_corpus::fetch(),
-        _ => Err(format!("`corpus` takes at most one of --download, --affinity, --scripts and --wpt, got `{}`\n\n{USAGE}", rest.join(" "))),
+        _ => Err(format!("`corpus` takes at most one of --download, --affinity and --scripts, got `{}`\n\n{USAGE}", rest.join(" "))),
     }
 }
 
@@ -860,8 +806,6 @@ Tests that use a corpus skip cleanly when it is absent.
                      with its repository's license file, sha256 verified (xtask/script-corpus.txt):
                      the script host's headless pass rate. Fetch: cargo xtask corpus --scripts;
                      run: cargo xtask scripts --pass-rate
-  corpus/wpt/        web-platform-tests (BSD-3-Clause) at a pinned commit, sha256 verified: the
-                     browser APIs' conformance tests for Scriptographer. Fetch: cargo xtask corpus --wpt
 ",
         corpus.display()
     );
