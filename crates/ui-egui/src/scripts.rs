@@ -36,7 +36,7 @@ use vectorcraft_scriptographer::{Key, Modifiers, MouseEvent, PaletteEvent, Setup
 use vectorcraft_tools::Cursor;
 use web_time::Instant;
 
-use crate::state::ScriptFolder;
+use crate::state::{ConsoleHistory, ConsoleLine, ScriptFolder};
 use crate::{FilePick, VectorcraftApp};
 
 /// Script files.
@@ -332,6 +332,24 @@ impl Scripts {
 
     pub fn clear_log(&mut self) {
         self.log.clear();
+    }
+
+    /// Puts back the console lines saved with the preferences, then a line marking where this
+    /// session's output starts.
+    pub(crate) fn restore_history(&mut self, saved: &[ConsoleLine]) {
+        if saved.is_empty() {
+            return;
+        }
+        self.log.extend(saved.iter().map(|l| LogLine { text: l.text.clone(), error: l.error }));
+        self.log.push(LogLine { text: tl!("— session —").into(), error: false });
+        if self.log.len() > LOG_LINES {
+            self.log.drain(..self.log.len() - LOG_LINES);
+        }
+    }
+
+    /// Writes the console's lines into `history`, for the preferences.
+    pub(crate) fn fill_history(&self, history: &mut ConsoleHistory) {
+        history.output = self.log.iter().map(|l| ConsoleLine { text: l.text.clone(), error: l.error }).collect();
     }
 
     fn push_log(&mut self, text: String, error: bool) {
