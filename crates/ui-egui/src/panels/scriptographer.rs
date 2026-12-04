@@ -200,6 +200,8 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             .row_menu()
             .rename(true)
             .slow_click_rename(true)
+            // A script's name is selected without its extension, as a file browser renames a file.
+            .rename_selects_name(true)
             .can_rename(|key: &PathBuf| !sealed(key))
             .sizing(Sizing::Fill)
             .selection(craft::ui::contract::Bind::bound(&mut *selection))
