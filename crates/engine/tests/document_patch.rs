@@ -194,6 +194,19 @@ fn a_patch_during_a_tool_drag_applies_beneath_it() {
     assert_eq!(x0(&s, a), 10.0 + (dragged - 10.0) * 2.0, "the drag goes on from where it was");
 }
 
+/// Export assets let go of art a patch during a drag removes, as they do after an edit.
+#[test]
+fn assets_let_go_of_art_removed_beneath_a_drag() {
+    let (mut s, _, [a, b, _]) = three_rectangles();
+    s.execute("assets.add", &json!({"ids": [b]})).unwrap();
+    s.begin_interaction("Move").unwrap();
+    s.preview("object.move", &json!({"ids": [a], "dx": 5, "dy": 0})).unwrap();
+    s.execute("document.patch", &json!({"remove": [b]})).unwrap();
+    assert!(s.active().unwrap().doc.assets.is_empty(), "the preview's asset lets go of b");
+    s.commit_interaction().unwrap();
+    assert!(s.active().unwrap().doc.assets.is_empty());
+}
+
 /// A caller whose copy of the document is older says what changed since (`keep`): its patch
 /// leaves those objects out, so the newer change stays.
 #[test]
@@ -212,6 +225,97 @@ fn keep_leaves_out_what_changed_since_the_callers_copy() {
     assert_eq!(node(&mut s, b)["name"], "script", "the rest applies");
     assert_ne!(node(&mut s, a)["name"], "script", "the newer move stays");
     assert_eq!(children(&s, layer).len(), 3);
+}
+
+/// Rectangles a and b grouped, c beside the group, and the group.
+fn grouped() -> (Session, [u64; 3], u64) {
+    let (mut s, _, ids) = three_rectangles();
+    s.execute("select.set", &json!({"ids": [ids[0], ids[1]]})).unwrap();
+    let group = id(&s.execute("object.group", &json!({})).unwrap());
+    (s, ids, group)
+}
+
+/// `object` in `doc` as `document.node` gives it, named "script".
+fn renamed(doc: &vectorcraft_doc::Document, object: u64) -> Value {
+    let mut node = serde_json::to_value(doc.node(NodeId(object)).unwrap()).unwrap();
+    node["name"] = json!("script");
+    node
+}
+
+/// A container's own fields count as a change, though its children are the same.
+#[test]
+fn keep_leaves_out_a_container_whose_own_fields_changed() {
+    let (mut s, _, group) = grouped();
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("object.setProps", &json!({"ids": [group], "visible": false})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let mut stale = renamed(&copy, group);
+    stale["kind"].as_object_mut().unwrap().remove("children");
+    let result = s.execute("document.patch", &json!({"replace": [stale], "keep": keep})).unwrap();
+    assert_eq!(result["skipped"], json!([group]));
+    assert_eq!(node(&mut s, group)["visible"], false, "the newer change stays");
+}
+
+/// A remove, or a container sent with its children, would write over what changed inside it:
+/// the patch leaves it out. Sent without its children, the container still takes its fields.
+#[test]
+fn keep_leaves_out_a_container_sent_whole_when_what_it_holds_changed() {
+    let (mut s, [a, b, _], group) = grouped();
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("object.move", &json!({"ids": [a], "dx": 100, "dy": 0})).unwrap();
+    let moved = node(&mut s, a);
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    for params in [json!({"replace": [renamed(&copy, group)]}), json!({"remove": [group]})] {
+        let mut params = params;
+        params["keep"] = keep.clone();
+        let result = s.execute("document.patch", &params).unwrap();
+        assert_eq!(result["skipped"], json!([group]), "{params}");
+        assert_eq!(node(&mut s, a), moved, "{params}");
+    }
+    // Its children in a newer order:
+    s.execute("select.set", &json!({"ids": [a]})).unwrap();
+    s.execute("object.arrange.bringToFront", &json!({})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let result = s.execute("document.patch", &json!({"replace": [renamed(&copy, group)], "keep": keep})).unwrap();
+    assert_eq!(result["skipped"], json!([group]));
+    assert_eq!(children(&s, group), [b, a], "the newer order stays");
+    let mut fields = renamed(&copy, group);
+    fields["kind"].as_object_mut().unwrap().remove("children");
+    let result = s.execute("document.patch", &json!({"replace": [fields], "keep": keep})).unwrap();
+    assert_eq!(result["skipped"], json!([]));
+    assert_eq!(node(&mut s, group)["name"], "script");
+    assert_eq!(children(&s, group), [b, a]);
+}
+
+/// Objects deleted since the caller's copy, and what they held, are left out, not an error that
+/// fails the rest of the patch.
+#[test]
+fn keep_leaves_out_deleted_objects() {
+    let (mut s, [a, _, c], group) = grouped();
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("select.set", &json!({"ids": [group]})).unwrap();
+    s.execute("edit.clear", &json!({})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let params = json!({"replace": [renamed(&copy, a), renamed(&copy, c)], "remove": [group], "keep": keep});
+    let result = s.execute("document.patch", &params).unwrap();
+    assert_eq!(result["skipped"], json!([group, a]));
+    assert_eq!(node(&mut s, c)["name"], "script", "the rest applies");
+}
+
+/// A container sent with its children holds only objects it held: an object from elsewhere
+/// would be in the document twice.
+#[test]
+fn a_container_sent_whole_holds_only_what_it_held() {
+    let (mut s, [_, _, c], group) = grouped();
+    let before = document(&mut s);
+    let mut whole = node(&mut s, group);
+    whole["kind"]["children"].as_array_mut().unwrap().push(node(&mut s, c));
+    assert!(s.execute("document.patch", &json!({"replace": [whole]})).is_err());
+    assert_eq!(document(&mut s), before);
+    // Its own children, in another order, are fine:
+    let mut whole = node(&mut s, group);
+    whole["kind"]["children"].as_array_mut().unwrap().reverse();
+    s.execute("document.patch", &json!({"replace": [whole]})).unwrap();
 }
 
 /// A new group gets its new and its existing children in one patch: an insert or an order list
@@ -297,6 +401,22 @@ fn threads_take_new_frames() {
     let new = result["ids"][0].as_u64().unwrap();
     assert_eq!(threads(&s), [[a, new]]);
     assert!(!text(&s, new).is_empty(), "the story flows into the new frame");
+}
+
+/// A patch during a drag settles as an edit does: a thread it makes flows in the drag's preview
+/// and in the document the drag goes on from.
+#[test]
+fn threads_flow_beneath_a_drag() {
+    let (mut s, _, [a, b, c]) = three_frames();
+    let story = text(&s, a);
+    s.begin_interaction("Move").unwrap();
+    s.preview("object.move", &json!({"ids": [c], "dx": 5, "dy": 0})).unwrap();
+    s.execute("document.patch", &json!({"threads": [[a, b]]})).unwrap();
+    assert!(!text(&s, b).is_empty(), "the story flows on into b");
+    assert_eq!(text(&s, a) + &text(&s, b), story);
+    s.preview("object.move", &json!({"ids": [c], "dx": 10, "dy": 0})).unwrap();
+    s.commit_interaction().unwrap();
+    assert_eq!(text(&s, a) + &text(&s, b), story, "and stays flowed");
 }
 
 /// Only area type threads, and a frame is in one thread: a patch that says otherwise changes
