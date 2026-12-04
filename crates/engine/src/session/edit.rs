@@ -2696,6 +2696,37 @@ fn standalone_batch_step((command, mut params): (String, Value)) -> Value {
     step
 }
 
+/// Settles `doc` after an edit made beneath an interaction, as [`Session::edit`] settles its own:
+/// the Global Edit members take what it changed, and what follows other art follows it
+/// ([`refresh_after_edit`]). `before` and `before_sel` are the document and selection before it,
+/// `inline` the inline graphics' cache. Refuses a result too deep or off the canvas. For
+/// `document.patch` beneath an interaction, which edits the interaction's documents itself.
+pub(crate) fn settle(
+    doc: &mut Arc<Document>,
+    selection: &mut Selection,
+    before: &Document,
+    before_sel: &Selection,
+    global_edit: Option<&cmd::globaledit::GlobalEdit>,
+    inline: &mut Option<cmd::inline::Resolved>,
+) -> Result<()> {
+    let _limit = vectorcraft_doc::canvas::CoordLimit::set(before.coord_limit().max(doc.coord_limit()));
+    let mut spread = Propagation::default();
+    if let Some(ge) = global_edit {
+        let selected = [before_sel.objects.as_slice(), selection.objects.as_slice()];
+        spread = cmd::globaledit::propagate(before, Arc::make_mut(doc), ge, selected, MeshEffect::None, &|_, _| Ok(()))?;
+    }
+    let (resolved, _) = refresh_after_edit(before, before_sel, doc, selection, inline.as_ref(), &HashSet::new())?;
+    if doc.too_deep(Some(before)) {
+        // Deeper trees overflow the stack of what walks them.
+        return Err(EngineError::Other(TOO_DEEP.into()));
+    }
+    if !doc_sane(doc, selection) || !objects_in_range(doc, &spread.edited) {
+        return Err(EngineError::Other("result would exceed the canvas (coordinates out of range)".into()));
+    }
+    *inline = resolved;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
