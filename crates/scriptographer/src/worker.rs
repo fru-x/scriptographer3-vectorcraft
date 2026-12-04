@@ -19,10 +19,9 @@ use crate::{Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, Palet
 /// What the app asks a worker to do.
 pub enum Request {
     /// Make the document `uid` the active one, and catch up with it, its active artboard and the
-    /// style new art takes in the app (as [`crate::host::current_style`] makes it), then do `work`
-    /// at `now`, in milliseconds since the script started, and draw the overlay of its draw
-    /// handlers for the document's `view`, when the app shows one.
-    Run { uid: u64, doc: Arc<Document>, selection: Selection, artboard: usize, style: Json, now: f64, view: Option<View>, work: Work },
+    /// style new art takes in the app (as [`crate::host::current_style`] makes it), then do `work`,
+    /// and draw the overlay of its draw handlers for the document's `view`, when the app shows one.
+    Run { uid: u64, doc: Arc<Document>, selection: Selection, artboard: usize, style: Json, view: Option<View>, work: Work },
     /// The answer to [`Reply::Changes`]: `document.patch`'s result, and the document after it.
     /// `behind` when the document had changed in other ways since the patch's base.
     Applied { result: Json, doc: Arc<Document>, selection: Selection, behind: bool },
@@ -85,8 +84,8 @@ pub enum Reply {
     /// The script's answer to a [`Work::Key`] or [`Work::DocumentKey`], before its `Done`: whether
     /// a handler or listener prevented the key's default (`false` when one threw).
     Key { prevented: bool },
-    /// The work is done: what the script printed, its error if it threw, when it next needs a
-    /// [`Work::Frame`] ([`crate::Runtime::next_turn`]), whether it defines effects, which draw in
+    /// The work is done: what the script printed, its error if it threw, in how many milliseconds it
+    /// next needs a [`Work::Frame`] ([`crate::Runtime::next_turn`]), whether it defines effects, which draw in
     /// a frame once the document changed, whether it made a tool, whether that tool handles keys,
     /// the palettes that are new or changed (as [`crate::Runtime::take_palettes`] has them),
     /// whether it has palettes open, whether it listens for keys on its `document` or `window`,
@@ -129,7 +128,7 @@ impl<E: Engine> Script<E> {
 
     fn handle(&mut self, request: Request) -> Vec<Reply> {
         match request {
-            Request::Run { uid, doc, selection, artboard, style, now, view, work } => self.run(uid, doc, selection, artboard, style, now, view, work),
+            Request::Run { uid, doc, selection, artboard, style, view, work } => self.run(uid, doc, selection, artboard, style, view, work),
             // An answer no dialog waits for.
             Request::Answer(_) => Vec::new(),
             Request::Applied { result, doc, selection, behind } => match self.pending.pop_front() {
@@ -159,11 +158,9 @@ impl<E: Engine> Script<E> {
         selection: Selection,
         artboard: usize,
         style: Json,
-        now: f64,
         view: Option<View>,
         work: Work,
     ) -> Vec<Reply> {
-        self.runtime.set_now(now);
         if let Err(e) = self.runtime.bind(&self.scope, uid, doc, selection) {
             return vec![self.done(Some(e.to_string()))];
         }
@@ -182,7 +179,7 @@ impl<E: Engine> Script<E> {
         let mut prevented = None;
         let result = match work {
             Work::Execute(source) => self.runtime.execute(&self.scope, &source),
-            Work::Frame => self.runtime.run_timers(now),
+            Work::Frame => self.runtime.run_timers(),
             Work::Mouse(events) => events
                 .into_iter()
                 .try_for_each(|(event, point, modifiers, time)| self.runtime.mouse_event(&self.scope, event, point, modifiers, time)),
@@ -265,7 +262,10 @@ impl<E: Engine> Script<E> {
             Ok(palettes) => (palettes, error),
             Err(e) => (Vec::new(), error.or(Some(e.to_string()))),
         };
-        let (wake, effects, open) = (self.runtime.next_turn(), self.runtime.has_effects(), self.runtime.has_palettes());
+        // How long until the next turn, which the app counts from when the reply arrives: the
+        // runtime keeps its own clock.
+        let wake = self.runtime.next_turn().map(|due| (due - self.runtime.time()).max(0.0));
+        let (effects, open) = (self.runtime.has_effects(), self.runtime.has_palettes());
         let listening = self.runtime.has_key_listeners().unwrap_or(false);
         let keep_alive = self.runtime.keep_alive().unwrap_or(false);
         let error = match self.runtime.keep_preferences() {
