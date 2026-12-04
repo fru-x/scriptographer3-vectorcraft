@@ -14,12 +14,12 @@ use serde_json::{Map, Value as Json, json};
 use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::{Overlap, PatternDef, TileType};
 use vectorcraft_doc::{
-    Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
+    Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LinkInfo, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
 };
 
 use crate::binding::{Patch, node, number};
 use crate::effects;
-use crate::host::{item_json, raster_centre};
+use crate::host::{file_path, item_json, raster_centre};
 use crate::text;
 use crate::{Call, Error, Value, method, object};
 
@@ -424,6 +424,8 @@ fn container_node<H: Clone>(call: &mut dyn Call<H>, item: &H, images: &mut Vec<I
             ImageObject { key: String::new(), width: 0, height: 0, xf: Affine::IDENTITY, link: None, placement: Default::default(), pixels: None };
         images.push(write_pixels(call, item, &mut image)?);
         write_matrix(call, item, &mut image)?;
+        // A clone of a linked image, or one moved in from another document, links to its file too:
+        image.link = linked(call, item)?.as_deref().and_then(file_path).map(LinkInfo::new);
         let mut node = Node::new(NodeId(0), NodeKind::Image(Box::new(image)));
         apply_attributes(&mut node, &attributes(call, item)?, &Json::Null);
         node.name = match call.get(item, "name")? {
@@ -468,6 +470,14 @@ fn write_pixels<H: Clone>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageO
     let blob = ImageBlob::png(png);
     *image = ImageObject { key: blob.content_key(), width, height, link: None, placement: Default::default(), ..image.clone() };
     Ok(blob)
+}
+
+/// `raster.linked`: the `file://` URL of the file the raster's image is linked to.
+fn linked<H: Clone>(call: &mut dyn Call<H>, raster: &H) -> Result<Option<String>, Error> {
+    Ok(match call.get(raster, "linked")? {
+        Value::String(url) => Some(url),
+        _ => None,
+    })
 }
 
 /// Is `item` a raster whose image is still loading?
@@ -686,6 +696,10 @@ fn replaced<H: Clone>(
                     images.push(write_pixels(call, &change.item, image)?);
                 }
                 write_matrix(call, &change.item, image)?;
+                // `raster.embed()` drops the link, and the image keeps its pixels:
+                if linked(call, &change.item)?.is_none() {
+                    image.link = None;
+                }
             }
             let props = attributes(call, &change.item)?;
             apply_attributes(&mut node, &props, &before[1]);
