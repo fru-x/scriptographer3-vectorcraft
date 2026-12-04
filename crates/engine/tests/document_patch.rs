@@ -165,6 +165,35 @@ fn a_patch_during_an_interaction_applies_beneath_it() {
     assert_eq!((x0(&s, a), x0(&s, b)), (10.0, 150.0), "undoing the drag keeps the script's changes");
 }
 
+/// A patch during a drag of the Selection tool (a script's frame as the user drags) applies beneath
+/// the drag too: an object the script read as the drag had moved it, and wrote back, isn't moved by
+/// the drag again.
+#[test]
+fn a_patch_during_a_tool_drag_applies_beneath_it() {
+    use vectorcraft_engine::ViewInfo;
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+    let (mut s, _, [a, b, _]) = three_rectangles();
+    s.select_tool("selection", ViewInfo::default()).unwrap();
+    s.execute("select.set", &json!({"ids": [a]})).unwrap();
+    let x0 = |s: &Session, id: u64| s.active().unwrap().doc.node(NodeId(id)).unwrap().geometric_bounds().unwrap().x0;
+    // In the middle of a, away from its corner widgets:
+    let pointer = |s: &mut Session, kind, x| s.pointer(&PointerEvent::new(kind, x, 25.0), ViewInfo::default()).unwrap();
+    pointer(&mut s, PointerKind::Down, 25.0);
+    pointer(&mut s, PointerKind::Drag, 35.0);
+    let dragged = x0(&s, a);
+    assert!(dragged > 10.0, "the drag moves a");
+    // The script read a as the drag has it, and writes it back with b, which it renamed:
+    let mut renamed = node(&mut s, b);
+    renamed["name"] = json!("script");
+    let read = node(&mut s, a);
+    s.execute("document.patch", &json!({"replace": [read, renamed]})).unwrap();
+    assert_eq!(x0(&s, a), dragged, "a stays where the drag has it");
+    assert_eq!(node(&mut s, b)["name"], "script", "the rest applies");
+    pointer(&mut s, PointerKind::Drag, 45.0);
+    pointer(&mut s, PointerKind::Up, 45.0);
+    assert_eq!(x0(&s, a), 10.0 + (dragged - 10.0) * 2.0, "the drag goes on from where it was");
+}
+
 /// A caller whose copy of the document is older says what changed since (`keep`): its patch
 /// leaves those objects out, so the newer change stays.
 #[test]
