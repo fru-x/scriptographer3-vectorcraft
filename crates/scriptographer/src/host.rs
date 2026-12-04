@@ -543,11 +543,11 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
     let appearance = &node.appearance;
     // Gradients that fit the object fit the boxes the renderer gives them:
     let bounds = node.geometric_bounds().unwrap_or(Rect::ZERO);
-    if let Some(color) = appearance.fill().and_then(|f| color(&f.paint, Some(bounds))) {
+    if let Some(color) = appearance.fill().and_then(|f| layer_color(&f.paint, f.opacity, Some(bounds))) {
         props.insert("fillColor".into(), color);
     }
     if let Some(stroke) = appearance.stroke()
-        && let Some(color) = color(&stroke.paint, Some(stroke.paint_bounds(bounds)))
+        && let Some(color) = layer_color(&stroke.paint, stroke.opacity, Some(stroke.paint_bounds(bounds)))
     {
         props.insert("strokeColor".into(), color);
         props.insert("strokeWidth".into(), json!(stroke.width));
@@ -587,6 +587,15 @@ pub fn current_style(fill: &Paint, stroke: &Paint, stroke_width: f64, text_fill:
         "currentStyle": { "fillColor": color(fill, None), "strokeColor": color(stroke, None), "strokeWidth": stroke_width },
         "currentTextStyle": { "fillColor": color(text_fill, None), "strokeColor": null },
     })
+}
+
+/// The paint of a fill or stroke layer as a Paper.js colour: a solid colour's alpha is the layer's
+/// opacity, as the other hosts have it.
+fn layer_color(paint: &Paint, opacity: f32, bounds: Option<Rect>) -> Option<Value> {
+    match paint {
+        Paint::Solid { color, .. } => Some(solid(*color, opacity)),
+        _ => color(paint, bounds),
+    }
 }
 
 /// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, placed where it is or
