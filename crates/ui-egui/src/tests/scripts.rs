@@ -2289,3 +2289,51 @@ fn an_object_property_named_after_a_handler_does_not_make_a_script_a_tool() {
     assert!(!crate::scripts::is_tool("var handlers = { onKeyDown: function(event) {} };"));
     assert!(crate::scripts::is_tool("function onMouseDown(event) {}"));
 }
+
+/// The console's lines and the field's text come back in the next session, and Clear Console empties
+/// the saved lines too.
+#[test]
+fn the_console_keeps_its_lines_and_field_between_sessions() {
+    let (mut app, _) = app();
+    let ctx = egui::Context::default();
+    let settle = |app: &mut VectorcraftApp| {
+        for i in 0..200 {
+            crate::scripts::frame(app, &ctx, 1.0 + i as f64 * 0.05);
+            if !app.scripts.is_running() {
+                break;
+            }
+        }
+    };
+    app.run("ui.scriptographerEvaluate", json!({ "code": "console.log(6 * 7)" })).unwrap();
+    settle(&mut app);
+    let printed: Vec<(String, bool)> = app.scripts.log().iter().map(|l| (l.text.clone(), l.error)).collect();
+    assert!(printed.iter().any(|(text, _)| text == "42"), "the console printed");
+    app.ui.scriptographer_console.input = "8 * 8".into();
+
+    // Save as the host does, then load it into a new session.
+    let mut saved = app.ui.clone();
+    app.store_console_history(&mut saved);
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let mut next = VectorcraftApp::new(Session::new(), Default::default());
+    next.ui = serde_json::from_slice::<crate::UiState>(&bytes).unwrap().sanitized();
+    crate::prefs_dialog::restore(&mut next);
+
+    assert_eq!(next.ui.scriptographer_console.input, "8 * 8", "the field's text");
+    let restored: Vec<(String, bool)> = next.scripts.log().iter().map(|l| (l.text.clone(), l.error)).collect();
+    assert_eq!(restored.len(), printed.len() + 1, "the lines and one separator");
+    assert_eq!(&restored[..printed.len()], printed.as_slice(), "the lines it printed");
+
+    next.run("file.new", json!({})).unwrap();
+    next.run("ui.scriptographerEvaluate", json!({ "code": "console.log('again')" })).unwrap();
+    settle(&mut next);
+    let log: Vec<&str> = next.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    let again = log.iter().position(|text| *text == "again").expect("the new line");
+    assert!(again > printed.len(), "this session's output comes after the restored lines");
+
+    // Clear Console clears the log and the copy the preferences save.
+    next.scripts.clear_log();
+    next.ui.scriptographer_console.output.clear();
+    let mut cleared = next.ui.clone();
+    next.store_console_history(&mut cleared);
+    assert!(cleared.scriptographer_console.output.is_empty(), "Clear Console empties the saved lines");
+}

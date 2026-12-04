@@ -265,6 +265,11 @@ pub fn restore(app: &mut VectorcraftApp) {
         p.gpu_preference = Prefs::default().gpu_preference;
     }
     app.session.apply_prefs(p);
+    // The console keeps its lines and field text between sessions: its saved lines go in before
+    // this session prints anything, under a line that marks where it starts.
+    if app.scripts.log().is_empty() {
+        app.scripts.restore_history(&app.ui.scriptographer_console.output);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

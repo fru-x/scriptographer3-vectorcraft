@@ -464,6 +464,24 @@ impl ScriptFolder {
     }
 }
 
+/// A line of the Scriptographer console's output, as the preferences keep it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConsoleLine {
+    pub text: String,
+    pub error: bool,
+}
+
+/// The Scriptographer console as it was left: the field's text and the lines it printed, saved with
+/// the UI preferences so they come back at the next start.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConsoleHistory {
+    /// The console field's text.
+    pub input: String,
+    /// The console's lines, the oldest first.
+    pub output: Vec<ConsoleLine>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiState {
@@ -774,6 +792,9 @@ pub struct UiState {
     /// Where the user put Scriptographer scripts' palettes, by script and palette title
     /// ([`crate::scripts::palettes`]): a palette opens there again.
     pub scriptographer_palettes: std::collections::BTreeMap<String, [f32; 2]>,
+    /// The Scriptographer console's field text and output, kept between sessions.
+    #[serde(default)]
+    pub scriptographer_console: ConsoleHistory,
     /// The Actions panel shows its actions as buttons (panel menu › Button Mode,
     /// [`crate::panels::actions::button_mode`]) instead of its list; kept with the UI preferences,
     /// and off in preferences saved without it.
@@ -1314,6 +1335,11 @@ impl UiState {
             }
         }
         self.scriptographer_folders = listed;
+        // A hand-edited preferences file cannot bring more console lines than the log keeps.
+        let history = &mut self.scriptographer_console.output;
+        if history.len() > crate::scripts::LOG_LINES {
+            history.drain(..history.len() - crate::scripts::LOG_LINES);
+        }
         self.flyout = None;
         self.tools_drawer = false;
         self.drawer_toolbar = None;
@@ -1451,6 +1477,7 @@ impl Default for UiState {
             action_set: None,
             scriptographer_folders: Vec::new(),
             scriptographer_palettes: Default::default(),
+            scriptographer_console: Default::default(),
             scriptographer_storage: None,
             scriptographer_cache: None,
             action_sets_selected: vec![],

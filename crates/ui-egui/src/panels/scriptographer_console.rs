@@ -29,7 +29,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     let room = ui.available_height();
     // A multi-line field, as Scriptographer's: Return goes to a new line as usual, and runs the line
     // it ends. The text stays, to run lines again.
-    let mut input: String = pstate(ui.ctx(), INPUT);
+    let mut input: String = std::mem::take(&mut app.ui.scriptographer_console.input);
     let mut lines: usize = pstate::<Option<usize>>(ui.ctx(), INPUT_LINES).unwrap_or(2);
     let entered = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none());
     let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -57,7 +57,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             app.status(e);
         }
     }
-    set_pstate(ui.ctx(), INPUT, input);
+    app.ui.scriptographer_console.input = input;
     let most = most_lines(room, line_height);
     resize_handle(ui, &mut lines, line_height, most);
     set_pstate(ui.ctx(), INPUT_LINES, Some(lines));
@@ -67,6 +67,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             // Scriptographer's console cleared with its refresh arrows.
             if widgets::icon_button(ui, "refresh-cw", tl!("Clear Console"), false, super::scriptographer::BUTTON).clicked() {
                 app.scripts.clear_log();
+                app.ui.scriptographer_console.output.clear();
             }
         });
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {

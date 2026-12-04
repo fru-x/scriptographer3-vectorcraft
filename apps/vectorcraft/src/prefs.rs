@@ -335,6 +335,7 @@ pub(crate) fn prefs_bytes(app: &VectorcraftApp) -> serde_json::Result<Vec<u8>> {
 /// [`prefs_bytes`] as JSON.
 fn prefs_value(app: &VectorcraftApp) -> serde_json::Result<serde_json::Value> {
     let mut ui = app.ui.clone();
+    app.store_console_history(&mut ui);
     // An open dialog is never restored, and its fields can hold passwords (PDF import and save).
     ui.dialog = None;
     ui.engine_prefs = app.session.prefs.to_json();
