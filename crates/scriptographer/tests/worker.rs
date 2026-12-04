@@ -43,7 +43,16 @@ fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
     // The styles the app gives scripts.
     let paint = &s.paint;
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &s.new_type_style().fill);
-    worker.send(Request::Run { uid: st.uid, doc: st.doc.clone(), selection: st.selection.clone(), artboard: 0, style, view: None, work });
+    worker.send(Request::Run {
+        uid: st.uid,
+        doc: st.doc.clone(),
+        selection: st.selection.clone(),
+        artboard: 0,
+        style,
+        view: None,
+        layer: None,
+        work,
+    });
 }
 
 /// Waits until `now` milliseconds have passed since the worker started, and, for a `frame`, until
@@ -368,4 +377,48 @@ fn fonts_scripts_add_reach_the_apps_font_database() {
     assert_eq!(settle(&mut s, &worker), None);
     std::fs::remove_file(&file).unwrap();
     assert!(known(), "added");
+}
+
+/// A script's `view` is the document window's, and its project's `activeLayer` the document's
+/// current layer; what the script changes of them goes back in its `Done`, for the app to take.
+#[test]
+fn scripts_see_and_change_the_window_and_the_current_layer() {
+    let mut s = session();
+    s.execute("layer.new", &json!({})).unwrap();
+    let layers: Vec<u64> = s.active().unwrap().doc.layers.iter().map(|l| l.id.0).collect();
+    let current = s.active().unwrap().current_layer().unwrap();
+    // The window shows the document at 2x, its origin 100 pt left of the view's.
+    let view = vectorcraft_scriptographer::overlay::View { width: 800.0, height: 600.0, pixel_ratio: 1.0, matrix: [2.0, 0.0, 0.0, 2.0, 100.0, 0.0] };
+    let worker = spawn();
+    let run = |s: &Session, source: &str| {
+        let st = s.active().unwrap();
+        let style = vectorcraft_scriptographer::host::current_style(&s.paint.fill, &s.paint.stroke, s.paint.stroke_width, &s.new_type_style().fill);
+        let (doc, selection) = (st.doc.clone(), st.selection.clone());
+        worker.send(Request::Run {
+            uid: st.uid,
+            doc,
+            selection,
+            artboard: 0,
+            style,
+            view: Some(view),
+            layer: Some(current),
+            work: Work::Execute(source.into()),
+        });
+        loop {
+            match worker.recv(WAIT).expect("a reply") {
+                Reply::Done { output, view, layer, .. } => return (output, view, layer),
+                Reply::Changes { .. } | Reply::Key { .. } | Reply::Ask(_) => {}
+            }
+        }
+    };
+    let (output, changed_view, changed_layer) = run(&s, "console.log(view.zoom, view.bounds, project.activeLayer.key, project.activeLayer.index)");
+    assert_eq!(
+        output,
+        [format!("2 {{ x: -50, y: 0, width: 400, height: 300 }} {} {}", current.0, layers.iter().position(|l| *l == current.0).unwrap())]
+    );
+    assert_eq!((changed_view, changed_layer), (None, None), "nothing the script didn't change");
+    let other = vectorcraft_doc::NodeId(*layers.iter().find(|l| **l != current.0).unwrap());
+    let (_, changed_view, changed_layer) = run(&s, &format!("view.zoom = 4\nproject.layers.find(l => l.key == {}).activate()", other.0));
+    assert_eq!(changed_view.map(|m| m[0]), Some(4.0), "the zoom goes back to the window");
+    assert_eq!(changed_layer, Some(other), "and the layer becomes the current one");
 }
