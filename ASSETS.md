@@ -109,6 +109,7 @@ The rectangle, ellipse and polyline fixtures in `crates/doc/src/blend.rs`, `crat
 | `assets/cursors/cursor-resize-nwse.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |
 | `assets/cursors/cursor-resize-v.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |
 | `assets/cursors/cursor-scissors.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |
+| `assets/cursors/cursor-script-pencil.svg` | Jürg Lehni and VectorCraft contributors | Original work: Scriptographer's own tool cursor (Jürg Lehni), traced as vectors | MIT OR Apache-2.0 | Scriptographer Tool cursor |
 | `assets/cursors/cursor-select-by-path.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |
 | `assets/cursors/cursor-shaper.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |
 | `assets/cursors/cursor-smooth.svg` | VectorCraft contributors | Original work, drawn for VectorCraft | MIT OR Apache-2.0 | |

@@ -9274,3 +9274,46 @@ file-filter	Applications	Aplikasi
 @msg	image {_1} cannot be distorted this way: its corners would not make a convex shape	gambar {_1} tidak dapat didistorsi dengan cara ini: sudut-sudutnya tidak akan membentuk bangun cembung
 @msg	image {_1} cannot be distorted this way: its corners would cross the warp's horizon	gambar {_1} tidak dapat didistorsi dengan cara ini: sudut-sudutnya akan melewati cakrawala distorsi
 @msg	image {_1} cannot be distorted this way: its corners would be too close together for a perspective map	gambar {_1} tidak dapat didistorsi dengan cara ini: sudut-sudutnya terlalu berdekatan untuk pemetaan perspektif
+	Patch Document	Terapkan patch dokumen
+	Run Script…	Jalankan Skrip…
+	Stop Running Scripts	Hentikan Skrip yang Berjalan
+	Evaluate Script	Evaluasi Skrip
+	New Script	Skrip Baru
+	Scriptographer Console	Konsol Scriptographer
+	Scriptographer Tool	Alat Scriptographer
+	About Scriptographer	Tentang Scriptographer
+	About Scriptographer…	Tentang Scriptographer…
+	Paper.js Reference…	Referensi Paper.js…
+	Scripting with Paper.js {version}	Skrip dengan Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js oleh Jürg Lehni dan Jonathan Puckey
+	Choose Scripts Folder…	Pilih Folder Skrip…
+	Choose the folder your scripts are in.	Pilih folder tempat skrip Anda berada.
+	Clear Console	Bersihkan Konsol
+	Reload	Muat Ulang
+	Execute Script	Jalankan Skrip
+	Edit Script…	Edit Skrip…
+	Create a New Script…	Buat Skrip Baru…
+	Create New Folder…	Buat Folder Baru…
+	Script Folders	Folder Skrip
+	Manage Script Folders…	Kelola Folder Skrip…
+	Add Folder…	Tambah Folder…
+	New Folder	Folder Baru
+	Show / Hide Console	Tampilkan / Sembunyikan Konsol
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Menjalankan skrip memerlukan aplikasi desktop
+@msg	choose a scripts folder first	pilih folder skrip terlebih dahulu
+@msg	the script's document is closed	dokumen skrip sudah ditutup
+@msg	{_1} already exists	{_1} sudah ada
+@msg	{name}: not a file name	{name}: bukan nama file
+@msg	missing code	kode tidak ada
+@msg	too many untitled scripts	terlalu banyak skrip tanpa judul
+@msg	missing path	jalur tidak ada
+@msg	too many new folders	terlalu banyak folder baru
+	The script asks for a file to open.	Skrip meminta file untuk dibuka.
+	The script asks where to save a file.	Skrip menanyakan tempat menyimpan file.
+	The script asks for a folder.	Skrip meminta folder.
+	“{name}” isn't responding	“{name}” tidak merespons
+	The script hasn't finished its work. You can wait for it, or stop it.	Skrip belum menyelesaikan pekerjaannya. Anda bisa menunggunya atau menghentikannya.
+	Wait	Tunggu
+	Examples	Contoh
+	My Scripts	Skrip Saya

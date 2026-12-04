@@ -90,8 +90,11 @@ pub mod recovery;
 pub mod render_worker;
 pub mod retype_runs;
 pub mod screen_color;
+#[cfg(not(target_arch = "wasm32"))]
+mod script_examples;
 pub mod script_palettes;
 pub mod script_runs;
+mod scripts;
 pub mod scripts_menu;
 mod settings;
 pub mod shortcut_editor;
@@ -142,10 +145,15 @@ mod caches;
 mod services;
 
 pub use app::MAX_RECENT_FONTS;
+pub use app::now_secs;
 pub use caches::{CacheKey, CanvasCache, LivePaintGapsCache, Perf, PlacedKey, PrintTilingCache, SliceCache};
+#[cfg(not(target_arch = "wasm32"))]
+pub use scripts::set_up_script_folders;
 #[cfg(test)]
 pub(crate) use services::browsable_url;
 pub use services::{DownloadFn, ExistsFn, Inbox, ReadFn, SaveStreamFn, SaveWriteFn, ScreenDensity, ScreenPpi, Services, WriteFn};
+#[cfg(target_arch = "wasm32")]
+pub use services::{Picked, ScriptPick};
 pub use ui_fonts::{configure_ui_fonts, ui_fonts};
 
 pub struct VectorcraftApp {
@@ -221,6 +229,13 @@ pub struct VectorcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The status bar's frame rate ([`frame_rate`]).
     frame_rate: frame_rate::FrameRate,
+    /// When the current frame started, by the app's clock: the time scripts run by.
+    last_time: f64,
+    /// Scriptographer scripts that keep running ([`scripts`]).
+    scripts: scripts::Scripts,
+    /// The system's times of this frame's pointer events, where the platform knows them: the host
+    /// sets them before each frame.
+    pub pointer_times: canvas::PointerTimes,
     /// Hover position in document coordinates.
     pub hover_doc: Option<craft_geom::Point>,
     /// Text to copy to the system clipboard next (`flush_clipboard_out`) and what came with a

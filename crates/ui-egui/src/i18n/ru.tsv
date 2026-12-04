@@ -11457,3 +11457,46 @@ file-filter	Applications	Приложения
 @msg	{var_key} must be at most {most}	{var_key} должно быть не больше {most}
 @msg	{why} (the {_1} role's swatch; addon.packaging.setRoleSwatch picks another)	{why} (образец типа линии {_1}; addon.packaging.setRoleSwatch выбирает другой)
 @msg	{w} × {h} pixels take {rgba} bytes as RGBA	{w} × {h} пикселей занимают {rgba} байт в формате RGBA
+	Patch Document	Применить патч документа
+	Run Script…	Запустить скрипт…
+	Stop Running Scripts	Остановить выполняемые скрипты
+	Evaluate Script	Вычислить скрипт
+	New Script	Новый скрипт
+	Scriptographer Console	Консоль Scriptographer
+	Scriptographer Tool	Инструмент Scriptographer
+	About Scriptographer	О Scriptographer
+	About Scriptographer…	О Scriptographer…
+	Paper.js Reference…	Справочник Paper.js…
+	Scripting with Paper.js {version}	Скрипты на Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js: Юрг Лени и Джонатан Паки
+	Choose Scripts Folder…	Выбрать папку скриптов…
+	Choose the folder your scripts are in.	Выберите папку, в которой лежат ваши скрипты.
+	Clear Console	Очистить консоль
+	Reload	Перезагрузить
+	Execute Script	Выполнить скрипт
+	Edit Script…	Редактировать скрипт…
+	Create a New Script…	Создать новый скрипт…
+	Create New Folder…	Создать новую папку…
+	Script Folders	Папки скриптов
+	Manage Script Folders…	Управление папками скриптов…
+	Add Folder…	Добавить папку…
+	New Folder	Новая папка
+	Show / Hide Console	Показать / скрыть консоль
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Для запуска скриптов нужно настольное приложение
+@msg	choose a scripts folder first	сначала выберите папку скриптов
+@msg	the script's document is closed	документ скрипта закрыт
+@msg	{_1} already exists	{_1} уже существует
+@msg	{name}: not a file name	{name}: это не имя файла
+@msg	missing code	нет кода
+@msg	too many untitled scripts	слишком много безымянных скриптов
+@msg	missing path	нет пути
+@msg	too many new folders	слишком много новых папок
+	The script asks for a file to open.	Сценарий запрашивает файл для открытия.
+	The script asks where to save a file.	Сценарий спрашивает, куда сохранить файл.
+	The script asks for a folder.	Сценарий запрашивает папку.
+	“{name}” isn't responding	«{name}» не отвечает
+	The script hasn't finished its work. You can wait for it, or stop it.	Сценарий ещё не завершил работу. Можно подождать или остановить его.
+	Wait	Подождать
+	Examples	Примеры
+	My Scripts	Мои сценарии

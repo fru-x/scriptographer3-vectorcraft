@@ -1297,7 +1297,9 @@ mod tests {
                     // Items that list an installed plug-in or show a name that is user data come and
                     // go as tests beside this one install plug-ins or add toolbars, and no shortcut or
                     // pick reads them.
-                    Node::Item(it) if !menus::lists_plugin(&it.command.id, &it.command.params) && !menus::shows_a_name(&it.command.id, &it.label) => {
+                    Node::Item(it)
+                        if !menus::lists_plugin_or_script(&it.command.id, &it.command.params) && !menus::shows_a_name(&it.command.id, &it.label) =>
+                    {
                         out.push(it);
                     }
                     _ => {}

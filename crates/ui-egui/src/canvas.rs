@@ -105,6 +105,20 @@ pub(crate) fn canvas_id(win: Win) -> egui::Id {
     egui::Id::unique("Document").with(win)
 }
 
+/// The system's own times of this frame's pointer events, by the app's clock
+/// ([`crate::now_secs`]) in seconds, oldest first, where the platform knows them (macOS, the web):
+/// egui leaves them out. The host sets them before each frame; a Scriptographer tool script
+/// measures the mouse's speed by them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointerTimes {
+    /// Of the moves and drags.
+    pub moves: Vec<f64>,
+    /// Of the presses of the primary button.
+    pub downs: Vec<f64>,
+    /// Of its releases.
+    pub ups: Vec<f64>,
+}
+
 /// Paint the current window's document canvas, or the Home screen, or an empty window.
 pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     // A press in the frame that ends a stale pick is the pick's, not the restored tool's, whichever of the frame's
@@ -553,6 +567,10 @@ fn show_body(
         crate::dialogs::simplify_slider::show(app, ui, &space.view);
     }
     guides::show(app, ui, space, win, kind);
+    // What the scripts' draw handlers drew, over the art and under the selection's marks.
+    if live {
+        crate::scripts::paint_overlays(app, ui.painter(), &space.view);
+    }
     // The hollow Live Corners, the selection's marks, and the bounding box, Live Corners and shape widgets paint here
     // in that order, under the 3D handles and the bars. All of them are display only and are drawn after the tool host
     // has taken this frame's pointer event, from the document as the event leaves it.

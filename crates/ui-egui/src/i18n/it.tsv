@@ -10724,3 +10724,46 @@ breakText	Glyphs	Glifi
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Modifica originale con:
 file-filter	Applications	Applicazioni
+	Patch Document	Applica patch al documento
+	Run Script…	Esegui script…
+	Stop Running Scripts	Interrompi script in esecuzione
+	Evaluate Script	Valuta script
+	New Script	Nuovo script
+	Scriptographer Console	Console Scriptographer
+	Scriptographer Tool	Strumento Scriptographer
+	About Scriptographer	Informazioni su Scriptographer
+	About Scriptographer…	Informazioni su Scriptographer…
+	Paper.js Reference…	Riferimento di Paper.js…
+	Scripting with Paper.js {version}	Script con Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js di Jürg Lehni e Jonathan Puckey
+	Choose Scripts Folder…	Scegli cartella degli script…
+	Choose the folder your scripts are in.	Scegli la cartella in cui si trovano i tuoi script.
+	Clear Console	Pulisci console
+	Reload	Ricarica
+	Execute Script	Esegui script
+	Edit Script…	Modifica script…
+	Create a New Script…	Crea un nuovo script…
+	Create New Folder…	Crea nuova cartella…
+	Script Folders	Cartelle degli script
+	Manage Script Folders…	Gestisci cartelle degli script…
+	Add Folder…	Aggiungi cartella…
+	New Folder	Nuova cartella
+	Show / Hide Console	Mostra / nascondi console
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	L'esecuzione di script richiede l'app desktop
+@msg	choose a scripts folder first	scegli prima una cartella di script
+@msg	the script's document is closed	il documento dello script è chiuso
+@msg	{_1} already exists	{_1} esiste già
+@msg	{name}: not a file name	{name}: non è un nome di file
+@msg	missing code	codice mancante
+@msg	too many untitled scripts	troppi script senza titolo
+@msg	missing path	percorso mancante
+@msg	too many new folders	troppe nuove cartelle
+	The script asks for a file to open.	Lo script chiede un file da aprire.
+	The script asks where to save a file.	Lo script chiede dove salvare un file.
+	The script asks for a folder.	Lo script chiede una cartella.
+	“{name}” isn't responding	“{name}” non risponde
+	The script hasn't finished its work. You can wait for it, or stop it.	Lo script non ha terminato il suo lavoro. Puoi attenderlo o interromperlo.
+	Wait	Attendi
+	Examples	Esempi
+	My Scripts	I miei script

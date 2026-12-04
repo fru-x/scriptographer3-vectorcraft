@@ -188,18 +188,24 @@ pub(crate) fn shows_a_name(id: &str, label: &str) -> bool {
         || vectorcraft_engine::cmd::plugin::is_command_id(id)
         || (id == "window.workspace" && !crate::workspaces::builtins().iter().any(|w| w.name.eq_ignore_ascii_case(label.trim())))
         || (matches!(id, "effect.apply" | "effect.dialog")
-            && vectorcraft_effects::plugin_effects().iter().any(|e| e.label == label || crate::dialogs::plugin::effect_item_label(e) == label))
+            && vectorcraft_effects::plugin_effects()
+                .into_iter()
+                .chain(vectorcraft_effects::script_effects())
+                .any(|e| e.label == label || crate::dialogs::plugin::effect_item_label(&e) == label))
 }
 
 /// Does the menu item `id` with `params` list an installed plug-in (an Object › Plug-ins filter, an
 /// Effect › Plug-ins effect, a File › Open With importer or a Window › Plug-ins panel) or one of its
-/// commands, by the plug-in's own text? Told by the item itself, so it holds while another thread
-/// installs or removes plug-ins.
-pub(crate) fn lists_plugin(id: &str, params: &Value) -> bool {
+/// commands, or a running script's effect (Effect › Scriptographer), by the text it gives itself?
+/// Told by the item itself, so it holds while another thread installs or removes plug-ins, or a
+/// script ends.
+pub(crate) fn lists_plugin_or_script(id: &str, params: &Value) -> bool {
+    let effect = params.get("effect").and_then(Value::as_str).unwrap_or_default();
     matches!(id, "plugin.dialog" | "file.openWith")
         || vectorcraft_engine::cmd::plugin::is_command_id(id)
         || (id == "window.panel" && params.get("panel").and_then(Value::as_str).and_then(crate::panels::plugin_panel::parse).is_some())
-        || params.get("effect").and_then(Value::as_str).and_then(vectorcraft_plugins::effect::plugin_id).is_some()
+        || vectorcraft_plugins::effect::plugin_id(effect).is_some()
+        || vectorcraft_effects::script::script_type(effect).is_some()
 }
 
 /// The label of a menu item as drawn: [`dynamic_label`] in the UI language. Labels assembled
@@ -264,14 +270,14 @@ pub fn display_label(app: &VectorcraftApp, id: &str, label: &str) -> String {
 
 /// The label of an Effect menu item in `lang`, by the effect's own id
 /// ([`crate::i18n::effect_menu_label`]). Every effect item runs `effect.apply` or `effect.dialog`,
-/// so the command id can't tell them apart. `None` for any other item, and for a plug-in effect,
-/// whose item shows the plug-in's own text.
+/// so the command id can't tell them apart. `None` for any other item, and for a plug-in's or
+/// script's effect, whose item shows its own text.
 pub(crate) fn effect_item_label(id: &str, p: &Value, lang: crate::i18n::Lang) -> Option<String> {
     if !matches!(id, "effect.apply" | "effect.dialog") {
         return None;
     }
     let effect = p.get("effect")?.as_str()?;
-    if vectorcraft_plugins::effect::plugin_id(effect).is_some() {
+    if vectorcraft_plugins::effect::plugin_id(effect).is_some() || vectorcraft_effects::script::script_type(effect).is_some() {
         return None;
     }
     crate::i18n::effect_menu_label(lang, effect)
@@ -419,7 +425,7 @@ pub const DYNAMIC_LABELS: &[&str] = &[
 pub(crate) fn holds_plugin_commands(children: &[Node]) -> bool {
     children.iter().any(|c| matches!(c, Node::Item(i) if vectorcraft_engine::cmd::plugin::is_command_id(&i.command.id)))
         && children.iter().all(|c| match c {
-            Node::Item(i) => lists_plugin(&i.command.id, &i.command.params),
+            Node::Item(i) => lists_plugin_or_script(&i.command.id, &i.command.params),
             _ => true,
         })
 }
@@ -435,7 +441,7 @@ pub fn menu_strings() -> std::collections::BTreeSet<String> {
     fn user_data(id: &str, params: &Value) -> bool {
         hidden_when_disabled(id)
             || id.starts_with("type.recentFont")
-            || lists_plugin(id, params)
+            || lists_plugin_or_script(id, params)
             || matches!(id, crate::scripts_menu::COMMAND | crate::dialogs::proof_setup::LOAD)
     }
     fn walk(nodes: &[Node], under: &str, out: &mut BTreeSet<String>) {

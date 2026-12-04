@@ -816,6 +816,28 @@ fn xdg_open_gets_the_link_alone_and_never_an_option() {
     assert!(link_command("--help").is_err(), "xdg-open would read it as an option");
 }
 
+/// Moves `path` to the Trash through the Finder's own file manager, so it can be put back.
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &str) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None).map_err(|e| format!("{path}: {}", e.localizedDescription()))
+}
+
+/// Moves `path` to the Recycle Bin, so it can be restored.
+#[cfg(windows)]
+fn move_to_trash(path: &str) -> Result<(), String> {
+    super::windows_trash::move_to_trash(path)
+}
+
+/// Moves `path` to the desktop's trash (the freedesktop.org trash, through `gio`).
+#[cfg(not(any(target_os = "macos", windows)))]
+fn move_to_trash(path: &str) -> Result<(), String> {
+    let status =
+        std::process::Command::new("gio").args(["trash", "--", path]).status().map_err(|e| format!("can't move {path} to the trash: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("can't move {path} to the trash")) }
+}
+
 /// Read a whole file. A device or pipe may never end: only a regular file is read.
 fn read_file(path: &str) -> Result<Vec<u8>, String> {
     if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
@@ -914,6 +936,8 @@ pub(crate) fn services(window: Parent) -> Services {
             fileio::write_file_with(p, fill).map_err(|e| e.to_string())
         })),
         reveal: Some(Box::new(reveal)),
+        // The Scriptographer panel's Move to Trash.
+        trash: Some(Box::new(move_to_trash)),
         // Links panel: Edit Original; Package: Show Package. Relink to Folder and Package pick folders.
         open_file: Some(Box::new(open_file)),
         // View PDF after Saving and Show in Browser open the file they wrote.

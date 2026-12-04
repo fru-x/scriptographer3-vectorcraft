@@ -20,6 +20,11 @@ impl eframe::App for App {
     // (`VectorcraftApp::with_automation_roots`), which are in force elsewhere in the process.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let _timed = BEACON.enter_timed(Stage::Logic);
+        // The system's times of this frame's mouse events, for a Scriptographer tool script.
+        #[cfg(target_os = "macos")]
+        {
+            self.app.pointer_times = super::mac_pointer_times::take(vectorcraft_ui_egui::now_secs());
+        }
         file_access::unconfined(|| {
             self.logic_frame(ctx, frame);
             embed::logic(ctx, || self.app.close_decision());

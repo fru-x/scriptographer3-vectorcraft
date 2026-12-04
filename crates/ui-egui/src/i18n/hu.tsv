@@ -11040,3 +11040,46 @@ breakText	Glyphs	Glifák
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Eredeti szerkesztése ezzel:
 file-filter	Applications	Alkalmazások
+	Patch Document	Dokumentumjavítás alkalmazása
+	Run Script…	Szkript futtatása…
+	Stop Running Scripts	Futó szkriptek leállítása
+	Evaluate Script	Szkript kiértékelése
+	New Script	Új szkript
+	Scriptographer Console	Scriptographer-konzol
+	Scriptographer Tool	Scriptographer eszköz
+	About Scriptographer	A Scriptographer névjegye
+	About Scriptographer…	A Scriptographer névjegye…
+	Paper.js Reference…	Paper.js-referencia…
+	Scripting with Paper.js {version}	Szkriptek a Paper.js {version} segítségével
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js: Jürg Lehni és Jonathan Puckey
+	Choose Scripts Folder…	Szkriptmappa kiválasztása…
+	Choose the folder your scripts are in.	Válassza ki a szkriptjeit tartalmazó mappát.
+	Clear Console	Konzol törlése
+	Reload	Újratöltés
+	Execute Script	Szkript futtatása
+	Edit Script…	Szkript szerkesztése…
+	Create a New Script…	Új szkript létrehozása…
+	Create New Folder…	Új mappa létrehozása…
+	Script Folders	Szkriptmappák
+	Manage Script Folders…	Szkriptmappák kezelése…
+	Add Folder…	Mappa hozzáadása…
+	New Folder	Új mappa
+	Show / Hide Console	Konzol megjelenítése / elrejtése
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	A szkriptek futtatása az asztali alkalmazásban érhető el
+@msg	choose a scripts folder first	először válasszon szkriptmappát
+@msg	the script's document is closed	a szkript dokumentuma be van zárva
+@msg	{_1} already exists	{_1} már létezik
+@msg	{name}: not a file name	{name}: nem fájlnév
+@msg	missing code	hiányzik a kód
+@msg	too many untitled scripts	túl sok névtelen szkript
+@msg	missing path	hiányzik az útvonal
+@msg	too many new folders	túl sok új mappa
+	The script asks for a file to open.	A szkript egy megnyitandó fájlt kér.
+	The script asks where to save a file.	A szkript azt kérdezi, hová mentsen egy fájlt.
+	The script asks for a folder.	A szkript egy mappát kér.
+	“{name}” isn't responding	„{name}” nem válaszol
+	The script hasn't finished its work. You can wait for it, or stop it.	A szkript még nem fejezte be a munkáját. Megvárhatod, vagy leállíthatod.
+	Wait	Várakozás
+	Examples	Példák
+	My Scripts	Saját szkriptek

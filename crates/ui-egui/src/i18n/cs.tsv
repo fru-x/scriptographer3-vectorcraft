@@ -11050,3 +11050,72 @@ breakText	Glyphs	Glyfy
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Upravit originál v:
 file-filter	Applications	Aplikace
+	Patch Document	Použít záplatu dokumentu
+	Run Script…	Spustit skript…
+	Stop Running Scripts	Zastavit spuštěné skripty
+	Evaluate Script	Vyhodnotit skript
+	New Script	Nový skript
+	Scriptographer Console	Konzole Scriptographer
+	Scriptographer Tool	Nástroj Scriptographer
+	About Scriptographer	O aplikaci Scriptographer
+	About Scriptographer…	O aplikaci Scriptographer…
+	Paper.js Reference…	Reference Paper.js…
+	Scripting with Paper.js {version}	Skriptování s Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js od Jürga Lehniho a Jonathana Puckeyho
+	Choose Scripts Folder…	Vybrat složku skriptů…
+	Choose the folder your scripts are in.	Vyberte složku, ve které jsou vaše skripty.
+	Clear Console	Vymazat konzoli
+	Reload	Znovu načíst
+	Execute Script	Spustit skript
+	Edit Script…	Upravit skript…
+	Create a New Script…	Vytvořit nový skript…
+	Create New Folder…	Vytvořit novou složku…
+	Script Folders	Složky skriptů
+	Manage Script Folders…	Spravovat složky skriptů…
+	Add Folder…	Přidat složku…
+	New Folder	Nová složka
+	Show / Hide Console	Zobrazit / skrýt konzoli
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Spouštění skriptů vyžaduje desktopovou aplikaci
+@msg	choose a scripts folder first	nejprve vyberte složku skriptů
+@msg	the script's document is closed	dokument skriptu je zavřený
+@msg	{_1} already exists	{_1} už existuje
+@msg	{name}: not a file name	{name}: není název souboru
+@msg	missing code	chybí kód
+@msg	too many untitled scripts	příliš mnoho nepojmenovaných skriptů
+@msg	missing path	chybí cesta
+@msg	too many new folders	příliš mnoho nových složek
+@msg	{_1} can't be threaded: only area type and type on a path can	{_1} nelze zřetězit: zřetězit lze jen text v oblasti a text na cestě
+@msg	{_1} is in more than one thread	{_1} je ve více než jednom zřetězení
+@msg	each insert needs a node	každé vložení potřebuje uzel
+@msg	each order entry needs a children array	každá položka pořadí potřebuje pole children
+@msg	each thread must be a list of frames	každé zřetězení musí být seznam rámců
+@msg	insert index must be a non-negative integer	index vložení musí být nezáporné celé číslo
+@msg	insert: {e}	insert: {e}
+@msg	no object {p}	žádný objekt {p}
+@msg	only layers go in the layer list (parent null)	do seznamu vrstev patří jen vrstvy (parent null)
+@msg	order: no such object	order: takový objekt neexistuje
+@msg	order: object {id} is in the parent but not listed: remove or move it in the same patch	order: objekt {id} je v rodiči, ale není uveden: odstraňte ho nebo přesuňte ve stejné úpravě
+@msg	order: object {id} is listed twice	order: objekt {id} je uveden dvakrát
+@msg	order: the parent holds no objects	order: rodič neobsahuje žádné objekty
+@msg	order: {e}	order: {e}
+@msg	parent {new} must name an earlier insert	parent {new} musí odkazovat na dřívější vložení
+@msg	remove: {e}	remove: {e}
+@msg	replace: no object {id}	replace: žádný objekt {id}
+@msg	replace: object {id} has children and its new kind can't hold them	replace: objekt {id} má potomky a jeho nový druh je nemůže obsahovat
+@msg	the interaction's preview gave the new objects other ids	náhled interakce přidělil novým objektům jiná id
+@msg	threads: no such object	threads: takový objekt neexistuje
+@msg	threads: {e}	threads: {e}
+@msg	{key} must be an array	{key} musí být pole
+@msg	{key}: object ids are non-negative integers	{key}: id objektů jsou nezáporná celá čísla
+@msg	{key}: {e}	{key}: {e}
+@msg	{new} must name an earlier insert	{new} musí odkazovat na dřívější vložení
+@msg	{new} must name an insert by its index	{new} musí odkazovat na vložení jeho indexem
+	The script asks for a file to open.	Skript žádá soubor k otevření.
+	The script asks where to save a file.	Skript se ptá, kam uložit soubor.
+	The script asks for a folder.	Skript žádá složku.
+	“{name}” isn't responding	„{name}“ nereaguje
+	The script hasn't finished its work. You can wait for it, or stop it.	Skript nedokončil svou práci. Můžete na něj počkat, nebo ho zastavit.
+	Wait	Počkat
+	Examples	Příklady
+	My Scripts	Moje skripty

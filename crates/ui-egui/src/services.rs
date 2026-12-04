@@ -49,6 +49,18 @@ pub(crate) fn browsable_url(url: &str) -> Result<(), String> {
 }
 
 /// Shows a file in the system file manager, or opens it in its app.
+/// Shows the browser's file picker for a script's file dialog (`question`, as `Dialog` asks it:
+/// `type`, `options`), in the click it's called in; `done` gets what the user picked, later, or
+/// nothing when they cancelled (the web).
+/// What the browser's file picker gave a script ([`ScriptPick`]).
+#[cfg(target_arch = "wasm32")]
+pub use vectorcraft_scriptographer::Picked;
+#[cfg(target_arch = "wasm32")]
+pub type ScriptPick = Box<dyn FnMut(&serde_json::Value, Box<dyn FnOnce(Option<vectorcraft_scriptographer::Picked>)>)>;
+
+/// Moves a file or folder to the system's Trash, where it can be put back (desktop).
+pub type TrashFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 pub type RevealFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 
 /// Opens a file in a fixed app; `Ok(false)` when that app isn't installed.
@@ -104,6 +116,11 @@ pub struct Services {
     pub place_inbox: Option<place::PlaceInbox>,
     /// File → Show in Folder: select a file in the system file manager (desktop).
     pub reveal: Option<RevealFn>,
+    /// Move a file or folder to the system's Trash (desktop): the Scriptographer panel's Move to Trash.
+    pub trash: Option<TrashFn>,
+    /// The browser's file pickers for scripts' file dialogs (the web).
+    #[cfg(target_arch = "wasm32")]
+    pub script_pick: Option<ScriptPick>,
     /// Write a file from any thread (desktop): lets Background Save and Export write off the UI
     /// thread ([`background`]). Without it they run at once.
     pub write_shared: Option<background::SharedWriteFn>,

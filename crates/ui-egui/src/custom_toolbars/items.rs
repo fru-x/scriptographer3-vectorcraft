@@ -250,7 +250,7 @@ pub(crate) fn left_out(item: &Item) -> Option<&'static str> {
         "text.setStyle" => Some("a font"),
         // The tree lists no document's filters, so these are the default ones.
         "svgFilter.apply" => None,
-        _ if menus::lists_plugin(id, params) => Some("an installed plug-in's own item"),
+        _ if menus::lists_plugin_or_script(id, params) => Some("an installed plug-in's or a running script's own item"),
         _ if menus::shows_a_name(id, &item.label) => Some("a row for the user's own file, font, view, selection, library, script or workspace"),
         _ => None,
     }

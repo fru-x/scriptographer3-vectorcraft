@@ -249,6 +249,11 @@ pub(crate) fn refresh(app: &mut VectorcraftApp, ctx: &egui::Context) {
 /// [`refresh`], or with `can_wait` and nothing that reads the states ([`nothing_reads_states`]), leaves states older
 /// than the app as they are for one more frame and asks for the next.
 fn refresh_or_hold_back(app: &mut VectorcraftApp, ctx: &egui::Context, can_wait: bool) {
+    // Each step of a drag with a tool script is a change of the document, nothing the menus show;
+    // they're brought up to date as it ends.
+    if app.scripts.is_dragging() && app.menus.key.is_some() {
+        return;
+    }
     let target = Target::of_shell(&WindowHost::of(ctx).shell());
     let press = last_press(app, ctx);
     let key = rows_key(app, press);

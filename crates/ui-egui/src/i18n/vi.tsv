@@ -8941,3 +8941,46 @@ breakText	Glyphs	Glyph
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Chỉnh sửa bản gốc bằng:
 file-filter	Applications	Ứng dụng
+	Patch Document	Áp dụng bản vá tài liệu
+	Run Script…	Chạy tập lệnh…
+	Stop Running Scripts	Dừng các tập lệnh đang chạy
+	Evaluate Script	Đánh giá tập lệnh
+	New Script	Tập lệnh mới
+	Scriptographer Console	Bảng điều khiển Scriptographer
+	Scriptographer Tool	Công cụ Scriptographer
+	About Scriptographer	Giới thiệu Scriptographer
+	About Scriptographer…	Giới thiệu Scriptographer…
+	Paper.js Reference…	Tài liệu tham khảo Paper.js…
+	Scripting with Paper.js {version}	Tập lệnh với Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js của Jürg Lehni và Jonathan Puckey
+	Choose Scripts Folder…	Chọn thư mục tập lệnh…
+	Choose the folder your scripts are in.	Chọn thư mục chứa các tập lệnh của bạn.
+	Clear Console	Xóa bảng điều khiển
+	Reload	Tải lại
+	Execute Script	Chạy tập lệnh
+	Edit Script…	Sửa tập lệnh…
+	Create a New Script…	Tạo tập lệnh mới…
+	Create New Folder…	Tạo thư mục mới…
+	Script Folders	Thư mục tập lệnh
+	Manage Script Folders…	Quản lý thư mục tập lệnh…
+	Add Folder…	Thêm thư mục…
+	New Folder	Thư mục mới
+	Show / Hide Console	Hiện / ẩn bảng điều khiển
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Chạy tập lệnh cần ứng dụng máy tính
+@msg	choose a scripts folder first	hãy chọn thư mục tập lệnh trước
+@msg	the script's document is closed	tài liệu của tập lệnh đã đóng
+@msg	{_1} already exists	{_1} đã tồn tại
+@msg	{name}: not a file name	{name}: không phải tên tệp
+@msg	missing code	thiếu mã
+@msg	too many untitled scripts	quá nhiều tập lệnh không tên
+@msg	missing path	thiếu đường dẫn
+@msg	too many new folders	quá nhiều thư mục mới
+	The script asks for a file to open.	Script yêu cầu một tệp để mở.
+	The script asks where to save a file.	Script hỏi nơi lưu một tệp.
+	The script asks for a folder.	Script yêu cầu một thư mục.
+	“{name}” isn't responding	“{name}” không phản hồi
+	The script hasn't finished its work. You can wait for it, or stop it.	Script chưa hoàn tất công việc. Bạn có thể chờ hoặc dừng nó.
+	Wait	Chờ
+	Examples	Ví dụ
+	My Scripts	Script của tôi

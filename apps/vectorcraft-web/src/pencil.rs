@@ -25,6 +25,7 @@ use std::rc::Rc;
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
 use egui::{Event, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use vectorcraft_ui_egui::canvas::PointerTimes;
 use vectorcraft_ui_egui::touch::{self, Source};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast as _;
@@ -36,6 +37,10 @@ const FINGER_DEVICE: TouchDeviceId = TouchDeviceId(2);
 /// The Pointer Events `button` of a pen's eraser button, which is how a pen's eraser end presses
 /// (<https://www.w3.org/TR/pointerevents3/#the-button-property>).
 const ERASER_BUTTON: i16 = 5;
+
+/// The most times noted of a kind between two frames: a frame that doesn't come (the tab hidden)
+/// leaves no list growing.
+const MOST_TIMES: usize = 256;
 
 /// The pen and finger contacts followed, and the egui events they made since the last frame.
 #[derive(Default)]
@@ -58,6 +63,9 @@ pub struct Pointers {
     /// Every reading written into the source, in order.
     #[cfg(test)]
     readings: Vec<PointerSample>,
+    /// The times of the mouse events eframe handles, since the last frame, which egui leaves out
+    /// ([`Pointers::take_times`]).
+    times: PointerTimes,
 }
 
 /// A pen, by pointer id and the end it is turned to, and whether it has reported a tangential
@@ -102,6 +110,31 @@ impl Pointers {
     /// The events since the last frame, for the frame's raw input.
     pub fn take(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The times of the mouse events since the last frame, for the app, whose clock is `offset`
+    /// seconds ahead of the browser's.
+    pub fn take_times(&mut self, offset: f64) -> PointerTimes {
+        let mut times = std::mem::take(&mut self.times);
+        for time in times.moves.iter_mut().chain(&mut times.downs).chain(&mut times.ups) {
+            *time += offset;
+        }
+        times
+    }
+
+    /// Notes the time of a mouse event that eframe handles: its DOM type `kind` and `timeStamp`
+    /// (milliseconds by `performance.now()`). Moves, and presses and releases of the primary
+    /// button.
+    fn note_time(&mut self, kind: &str, pointer_type: &str, button: i16, time_stamp: f64) {
+        let list = match kind {
+            "mousemove" => &mut self.times.moves,
+            "pointerdown" if pointer_type == "mouse" && button == 0 => &mut self.times.downs,
+            "pointerup" if pointer_type == "mouse" && button == 0 => &mut self.times.ups,
+            _ => return,
+        };
+        if list.len() < MOST_TIMES {
+            list.push(time_stamp / 1000.0);
+        }
     }
 
     /// The source the pen's samples go into, for the runtime install.
@@ -349,6 +382,7 @@ pub fn install(runner: &eframe::WebRunner, canvas: &web_sys::HtmlCanvasElement, 
                 vec![]
             };
             let pointer_type = e.pointer_type();
+            pointers.borrow_mut().note_time(kind, &pointer_type, e.button(), e.time_stamp());
             let input = Input {
                 pointer_type: &pointer_type,
                 id: e.pointer_id(),
@@ -396,12 +430,36 @@ pub fn install(runner: &eframe::WebRunner, canvas: &web_sys::HtmlCanvasElement, 
             }
         })?;
     }
+    // eframe takes the mouse's moves from its mouse events.
+    {
+        let pointers = pointers.clone();
+        runner.add_event_listener_ex(&window, "mousemove", &options, move |e: web_sys::MouseEvent, _runner, _| {
+            pointers.borrow_mut().note_time("mousemove", "mouse", e.button(), e.time_stamp());
+        })?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_times_are_noted_in_seconds() {
+        let mut p = Pointers::default();
+        p.note_time("pointerdown", "mouse", 0, 1000.0);
+        p.note_time("mousemove", "mouse", 0, 1008.5);
+        p.note_time("pointerup", "mouse", 0, 1016.0);
+        // A pen's events are its own, and other buttons aren't the tool's.
+        p.note_time("pointerdown", "pen", 0, 1020.0);
+        p.note_time("pointerdown", "mouse", 2, 1030.0);
+        assert_eq!(p.take_times(0.0), PointerTimes { moves: vec![1.0085], downs: vec![1.0], ups: vec![1.016] });
+        assert_eq!(p.take_times(0.0), PointerTimes::default(), "a frame's times only");
+        for i in 0..1000 {
+            p.note_time("mousemove", "mouse", 0, f64::from(i));
+        }
+        assert_eq!(p.take_times(0.0).moves.len(), MOST_TIMES, "a hidden tab's times stay bounded");
+    }
 
     fn input(pointer_type: &str, button: i16) -> Input<'_> {
         Input { pointer_type, id: 7, button, pressure: 0.6, tangential: 0.0, entered: false, modifiers: egui::Modifiers::default() }

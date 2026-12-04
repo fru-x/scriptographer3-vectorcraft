@@ -13709,3 +13709,46 @@ arrowhead	Target	Måltavla
 	{count} unnamed objects left out: name them, or turn on Unnamed Objects in the panel menu.	{count} namnlösa objekt utelämnade: namnge dem eller aktivera Namnlösa objekt i panelmenyn.
 	{folders} folder(s) and {files} file(s) searched	{folders} mapp(ar) och {files} fil(er) genomsökta
 @msg	{label} currently requires a path or compound path. Convert type, images and groups to paths first.	{label} kräver för närvarande en bana eller sammansatt bana. Konvertera text, bilder och grupper till banor först.
+	Patch Document	Tillämpa dokumentpatch
+	Run Script…	Kör skript…
+	Stop Running Scripts	Stoppa skript som körs
+	Evaluate Script	Utvärdera skript
+	New Script	Nytt skript
+	Scriptographer Console	Scriptographer-konsol
+	Scriptographer Tool	Scriptographer-verktyg
+	About Scriptographer	Om Scriptographer
+	About Scriptographer…	Om Scriptographer…
+	Paper.js Reference…	Paper.js-referens…
+	Scripting with Paper.js {version}	Skript med Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js av Jürg Lehni och Jonathan Puckey
+	Choose Scripts Folder…	Välj skriptmapp…
+	Choose the folder your scripts are in.	Välj mappen där dina skript finns.
+	Clear Console	Rensa konsolen
+	Reload	Läs in igen
+	Execute Script	Kör skript
+	Edit Script…	Redigera skript…
+	Create a New Script…	Skapa ett nytt skript…
+	Create New Folder…	Skapa ny mapp…
+	Script Folders	Skriptmappar
+	Manage Script Folders…	Hantera skriptmappar…
+	Add Folder…	Lägg till mapp…
+	New Folder	Ny mapp
+	Show / Hide Console	Visa / dölj konsol
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Att köra skript kräver skrivbordsappen
+@msg	choose a scripts folder first	välj först en skriptmapp
+@msg	the script's document is closed	skriptets dokument är stängt
+@msg	{_1} already exists	{_1} finns redan
+@msg	{name}: not a file name	{name}: inte ett filnamn
+@msg	missing code	kod saknas
+@msg	too many untitled scripts	för många namnlösa skript
+@msg	missing path	sökväg saknas
+@msg	too many new folders	för många nya mappar
+	The script asks for a file to open.	Skriptet ber om en fil att öppna.
+	The script asks where to save a file.	Skriptet frågar var en fil ska sparas.
+	The script asks for a folder.	Skriptet ber om en mapp.
+	“{name}” isn't responding	”{name}” svarar inte
+	The script hasn't finished its work. You can wait for it, or stop it.	Skriptet har inte gjort klart sitt arbete. Du kan vänta på det eller stoppa det.
+	Wait	Vänta
+	Examples	Exempel
+	My Scripts	Mina skript

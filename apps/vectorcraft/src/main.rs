@@ -49,6 +49,8 @@ mod logging;
 mod mac_color_space;
 #[cfg(target_os = "macos")]
 mod mac_fonts;
+#[cfg(target_os = "macos")]
+mod mac_pointer_times;
 mod mac_tablet;
 #[cfg(target_os = "macos")]
 mod mac_window;
@@ -80,6 +82,8 @@ mod windows_display_size;
 mod windows_explorer_icons;
 mod windows_stylus;
 mod windows_symbol_chars;
+#[cfg(windows)]
+mod windows_trash;
 mod windows_wintab;
 mod xwayland;
 
@@ -816,6 +820,8 @@ fn main() -> std::process::ExitCode {
     system_fonts::install();
     #[cfg(target_os = "macos")]
     mac_fonts::install();
+    #[cfg(target_os = "macos")]
+    mac_pointer_times::install();
     // VectorCraft's own Fonts folder, which text.addFontFiles copies fonts into.
     prefs_dir::install_fonts();
     // Language packs: installs and index fetches run on their own threads, so the window keeps
@@ -1174,6 +1180,7 @@ fn main() -> std::process::ExitCode {
                 if std::env::var_os("VECTORCRAFT_NO_PREFS").is_none() {
                     app.session.recovery.set_default_folder(folder("Data Recovery"));
                 }
+                prefs::attach_scriptographer_folders(&mut app);
                 let graphics_loss = GraphicsLoss::default();
                 #[cfg(feature = "wgpu")]
                 if let Some(rs) = &cc.wgpu_render_state {

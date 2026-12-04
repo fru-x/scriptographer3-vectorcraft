@@ -1,7 +1,9 @@
 use craft::keymap::{Chord, CommandRef};
 
 use super::context::context_items;
-use super::labels::{display_label, dynamic_label, effect_item_label, item_shortcut_in, lists_plugin, spelling_item_label, unlock_item_label};
+use super::labels::{
+    display_label, dynamic_label, effect_item_label, item_shortcut_in, lists_plugin_or_script, spelling_item_label, unlock_item_label,
+};
 use super::slots::{recent_readable, recent_slot};
 use super::state::{command_shortcuts, shown_state};
 use super::tree::{Listed, menu_tree_named};
@@ -15,7 +17,7 @@ pub fn shown_label(app: &VectorcraftApp, id: &str, p: &Value, label: &str) -> St
         .or_else(|| unlock_item_label(app, id, p, crate::i18n::current()))
         .or_else(|| spelling_item_label(id, p))
         // An installed plug-in's panel listed by its own name keeps it, whatever it says.
-        .or_else(|| lists_plugin(id, p).then(|| label.to_string()))
+        .or_else(|| lists_plugin_or_script(id, p).then(|| label.to_string()))
         .unwrap_or_else(|| display_label(app, id, label))
 }
 
@@ -139,7 +141,7 @@ pub fn insertable(title: &str, label: &str, id: &str, p: &Value) -> bool {
         && !id.starts_with("prefs.")
         && !id.starts_with("action.")
         && ![&RECENT_FONT_IDS[..], &SAVED_SELECTION_IDS[..], &SAVED_VIEW_IDS[..]].iter().any(|ids| ids.contains(&id))
-        && !super::labels::lists_plugin(id, p)
+        && !super::labels::lists_plugin_or_script(id, p)
 }
 
 /// Every menu item that can be a step of an action ([`insertable`]), in menu order. An item that

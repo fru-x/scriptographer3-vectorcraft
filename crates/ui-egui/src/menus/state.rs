@@ -223,7 +223,7 @@ pub(crate) fn shown_state_with(
 /// Changes whenever a plug-in is installed or removed: Object › Plug-ins and Effect › Plug-ins
 /// list them (the command palette's cache follows it).
 pub fn plugin_revision() -> u64 {
-    vectorcraft_plugins::registry::revision()
+    vectorcraft_plugins::registry::revision().wrapping_add(vectorcraft_effects::script::revision())
 }
 
 /// The shortcut entry `key` ([`crate::keymap`]'s entry keys) shows: its first single-press binding in

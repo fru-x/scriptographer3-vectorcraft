@@ -708,7 +708,7 @@ fn desktop_items_of_placeable_menus_are_known_to_the_engine() {
         };
         for it in items {
             let label = match it {
-                menus::Node::Item(i) if !menus::lists_plugin(&i.command.id, &i.command.params) => i.label.as_str(),
+                menus::Node::Item(i) if !menus::lists_plugin_or_script(&i.command.id, &i.command.params) => i.label.as_str(),
                 menus::Node::Submenu { label, children, .. } if !menus::holds_plugin_commands(children) => label.as_str(),
                 _ => continue,
             };

@@ -11140,3 +11140,46 @@ breakText	Glyphs	Glyffer
 # #5804 native-picked raster editor (draft translations; native review welcome).
 	Edit Original with:	Redigér original med:
 file-filter	Applications	Programmer
+	Patch Document	Anvend dokumentpatch
+	Run Script…	Kør script…
+	Stop Running Scripts	Stop kørende scripts
+	Evaluate Script	Evaluer script
+	New Script	Nyt script
+	Scriptographer Console	Scriptographer-konsol
+	Scriptographer Tool	Scriptographer-værktøj
+	About Scriptographer	Om Scriptographer
+	About Scriptographer…	Om Scriptographer…
+	Paper.js Reference…	Paper.js-reference…
+	Scripting with Paper.js {version}	Scripting med Paper.js {version}
+	Paper.js by Jürg Lehni and Jonathan Puckey	Paper.js af Jürg Lehni og Jonathan Puckey
+	Choose Scripts Folder…	Vælg scriptmappe…
+	Choose the folder your scripts are in.	Vælg den mappe, dine scripts ligger i.
+	Clear Console	Ryd konsol
+	Reload	Genindlæs
+	Execute Script	Kør script
+	Edit Script…	Rediger script…
+	Create a New Script…	Opret et nyt script…
+	Create New Folder…	Opret ny mappe…
+	Script Folders	Scriptmapper
+	Manage Script Folders…	Administrer scriptmapper…
+	Add Folder…	Tilføj mappe…
+	New Folder	Ny mappe
+	Show / Hide Console	Vis / skjul konsol
+	Scriptographer	Scriptographer
+@msg	Running scripts needs the desktop app	Kørsel af scripts kræver skrivebordsappen
+@msg	choose a scripts folder first	vælg først en scriptmappe
+@msg	the script's document is closed	scriptets dokument er lukket
+@msg	{_1} already exists	{_1} findes allerede
+@msg	{name}: not a file name	{name}: er ikke et filnavn
+@msg	missing code	kode mangler
+@msg	too many untitled scripts	for mange unavngivne scripts
+@msg	missing path	sti mangler
+@msg	too many new folders	for mange nye mapper
+	The script asks for a file to open.	Scriptet beder om en fil, der skal åbnes.
+	The script asks where to save a file.	Scriptet spørger, hvor en fil skal gemmes.
+	The script asks for a folder.	Scriptet beder om en mappe.
+	“{name}” isn't responding	»{name}« svarer ikke
+	The script hasn't finished its work. You can wait for it, or stop it.	Scriptet er ikke færdigt med sit arbejde. Du kan vente på det eller stoppe det.
+	Wait	Vent
+	Examples	Eksempler
+	My Scripts	Mine scripter

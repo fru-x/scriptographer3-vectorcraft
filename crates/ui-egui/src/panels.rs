@@ -46,6 +46,8 @@ pub mod properties;
 pub mod repeater;
 pub mod retype;
 pub mod script_console;
+pub mod scriptographer;
+pub mod scriptographer_console;
 pub mod separations;
 pub mod stroke;
 pub mod svg_interactivity;
@@ -635,6 +637,8 @@ pub fn show_icon_panel(app: &mut VectorcraftApp, ui: &mut Ui, id: &str) {
         css_properties::ID => css_properties::show(app, ui),
         three_d::ID => three_d::show(app, ui),
         script_console::ID => script_console::show(app, ui),
+        scriptographer::ID => scriptographer::show(app, ui),
+        scriptographer_console::ID => scriptographer_console::show(app, ui),
         learn::ID => learn::show(app, ui),
         discover::ID => discover::show(app, ui),
         retype::ID => retype::show(app, ui),
@@ -746,6 +750,7 @@ static PANEL_MENUS: &[PanelMenuSource] = &[
     menu!(css_properties::ID, css_properties),
     menu!(variables::ID, variables),
     menu!(script_console::ID, script_console),
+    menu!(scriptographer::ID, scriptographer),
     menu!(retype::ID, retype, run: retype::command),
     menu!("actions", actions_menu),
     menu!("properties", quick_actions_menu, run: quick_actions_menu::command),
