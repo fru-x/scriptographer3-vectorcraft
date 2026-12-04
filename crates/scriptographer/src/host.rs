@@ -310,6 +310,42 @@ fn raster_matrix(image: &ImageObject) -> Affine {
     image.xf * raster_centre(image)
 }
 
+/// The `file://` URL of the file at the absolute `path`, as `raster.linked` gives it.
+pub(crate) fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    // A Windows path starts with its drive, after a third slash:
+    let mut url = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
+}
+
+/// The absolute path of the file at `url`, a `file://` URL, or `None` for any other URL.
+pub(crate) fn file_path(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("file://")?;
+    // A Windows drive follows a third slash, which isn't part of its path:
+    let rest = match rest.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    };
+    let mut bytes = Vec::new();
+    let mut iter = rest.bytes();
+    while let Some(byte) = iter.next() {
+        if byte == b'%' {
+            let hex = [iter.next()?, iter.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// The image's pixel space from its centre, where a raster's matrix starts.
 pub(crate) fn raster_centre(image: &ImageObject) -> Affine {
     Affine::translate((f64::from(image.width) / 2.0, f64::from(image.height) / 2.0))
@@ -393,6 +429,9 @@ pub fn item_json(node: &Node, selection: &Selection) -> Value {
             props.insert("applyMatrix".into(), json!(false));
             props.insert("matrix".into(), json!(raster_matrix(image).as_coeffs()));
             props.insert("size".into(), json!(["Size", image.width, image.height]));
+            if let Some(link) = &image.link {
+                props.insert("linked".into(), json!(file_url(&link.path)));
+            }
             json!(["Raster", props])
         }
         _ => json!(["HostItem", attributes(node)]),
