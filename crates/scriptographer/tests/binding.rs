@@ -682,6 +682,31 @@ fn fill(s: &mut Session, id: NodeId, paint: Paint) {
     s.execute("document.patch", &json!({ "replace": [node] })).unwrap();
 }
 
+/// A solid colour's alpha is its fill or stroke layer's opacity, both ways, as in the other hosts;
+/// the object's own opacity stays apart.
+fn color_alpha_is_the_layers_opacity<E: Engine>() {
+    let (mut s, a, b) = document();
+    let mut node_a = node(&s, a);
+    let mut appearance = (*node_a.appearance).clone();
+    appearance.fill_mut().unwrap().opacity = 0.25;
+    node_a.appearance = appearance.into();
+    s.execute("document.patch", &json!({ "replace": [node_a] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        "var layer = project.activeLayer, a = layer.firstChild, b = layer.lastChild\n\
+         console.log(a.fillColor.alpha, a.opacity)\n\
+         b.fillColor = new Color(1, 0, 0, 0.5)\n\
+         b.strokeColor = new Color(0, 0, 1, 0.75)\n\
+         Path.rectangle({ point: [0, 0], size: [10, 10], fillColor: new Color(0, 1, 0, 0.4) })",
+    );
+    assert_eq!(output, ["0.25 1"], "the fill's opacity is the colour's alpha, apart from the object's");
+    let b = node(&s, b);
+    assert_eq!((b.appearance.fill().unwrap().opacity, b.appearance.stroke().unwrap().opacity), (0.5, 0.75));
+    assert_eq!(b.opacity, 1.0, "the object's own opacity stays");
+    let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!(added.appearance.fill().unwrap().opacity, 0.4, "new objects too");
+}
+
 fn gradient(kind: GradientKind, geom: Option<GradientGeom>) -> Paint {
     let mut stops = vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))];
     stops[1].opacity = 0.5;
@@ -1894,6 +1919,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_gradients() {
                 super::writes_gradients::<$engine>();
+            }
+
+            #[test]
+            fn color_alpha_is_the_layers_opacity() {
+                super::color_alpha_is_the_layers_opacity::<$engine>();
             }
 
             #[test]
