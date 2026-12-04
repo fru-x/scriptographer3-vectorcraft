@@ -255,141 +255,11 @@ impl Session {
         let mut swatch_edits = vec![];
         let before = st.doc.clone();
         let before_sel = st.selection.clone();
-        // The Global Edit members the edit reached besides the selection.
-        let mut spread = Propagation::default();
-        let mut bound_art = vec![];
-        // Objects attached to a path follow it, and dimensions follow the art they measure.
-        let edited = f(Arc::make_mut(&mut st.doc), &mut st.selection);
-        let result = match edited.and_then(|v| {
-            let doc = Arc::make_mut(&mut st.doc);
-            // Global Edit: the other members take what the edit changed about the one it edited.
-            if let Some(ge) = &st.global_edit {
-                let selected_before = if propagate_from_before { before_sel.objects.as_slice() } else { &[] };
-                spread = cmd::globaledit::propagate(&before, doc, ge, [selected_before, &st.selection.objects], mesh_effect)?;
-            }
-            cmd::refresh_positional_masks(&before, doc);
-            // Pixel-aligned objects the edit changed go back on the pixel grid.
-            cmd::refresh_pixel_aligned(&before, doc);
-            // Color masks of images whose own pixels the edit replaced are made for the new ones.
-            cmd::refresh_color_masks(Some(&*before), doc);
-            let placed = cmd::objects_on_path::refresh(&before, doc);
-            // Pixel-aligned members that placing moved go back on the pixel grid.
-            cmd::keep_aligned_in(doc, &placed);
-            if let Some(before_route) = cmd::connector::refresh(&mut st.doc, Some((&before, &before_sel)), &mut st.selection, Some(&mut bound_art)) {
-                let doc = Arc::make_mut(&mut st.doc);
-                let placed = cmd::objects_on_path::refresh(&before_route, doc);
-                cmd::keep_aligned_in(doc, &placed);
-            }
-            let bound_art = bound_art.into_iter().map(|id| (id, bound_node(&st.doc, id))).collect::<Vec<_>>();
-            Ok((v, bound_art))
-        }) {
-            Ok((v, bound_art)) => match refresh_shaper_and_dimensions(&before, Arc::make_mut(&mut st.doc)) {
-                Err(e) => Err(e),
-                Ok((shaper_changed, dim_changed)) => {
-                    if shaper_changed {
-                        cmd::refresh_positional_masks(&before, Arc::make_mut(&mut st.doc));
-                    }
-                    // Attached Shaper groups whose art was rebuilt go back on their path.
-                    if shaper_changed || dim_changed {
-                        let doc = Arc::make_mut(&mut st.doc);
-                        let placed = cmd::objects_on_path::refresh(&before, doc);
-                        cmd::keep_aligned_in(doc, &placed);
-                    }
-                    // Symbol editing: the symbol follows its art on the editing layer, before
-                    // inline graphics follow their symbols.
-                    let mut symbol_synced = if st.doc.symbol_edit.is_some() {
-                        // Store internal routes before instance bounds and inline graphics follow the symbol.
-                        let refreshed = if (shaper_changed || dim_changed) && bound_art_changed(&st.doc, &bound_art) {
-                            refresh_connectors_after_art(&mut st.doc, &mut st.selection)
-                        } else {
-                            Ok(())
-                        };
-                        refreshed.and_then(|()| cmd::symboledit::sync(&before, Arc::make_mut(&mut st.doc)))
-                    } else {
-                        Ok(())
-                    };
-                    // Inline graphics in text follow their symbols.
-                    let measured = cmd::inline::refresh(st.inline_resolved.as_ref(), &before, Arc::make_mut(&mut st.doc));
-                    let mut resolved = measured.map(|m| (st.doc.clone(), m));
-                    // The document the passes below start from, for the symbol to follow what they
-                    // change on its editing layer.
-                    let synced = st.doc.symbol_edit.is_some().then(|| st.doc.clone());
-                    // Text Wrap: area type follows its wrap objects; then threads re-flow.
-                    cmd::textwrap::refresh(&before, Arc::make_mut(&mut st.doc));
-                    // Type in no thread numbers its list paragraphs from 1 (before the mask copies
-                    // its editing layer's art).
-                    cmd::threads::restart_unthreaded_counts(&mut st.doc);
-                    // Opacity-mask editing: the mask follows its art on the editing layer.
-                    if st.doc.mask_edit.is_some() {
-                        cmd::maskedit::sync(Arc::make_mut(&mut st.doc));
-                    }
-                    // Threaded text re-flows when any of its frames changed.
-                    if !st.doc.text_threads.is_empty() {
-                        cmd::threads::reflow(&before, Arc::make_mut(&mut st.doc));
-                    }
-                    // Symbol editing: the symbol also takes the text wrap, list numbering and
-                    // re-flow those passes gave its editing layer; when that changes the symbol, its
-                    // inline graphics follow it and the threads they are in re-flow.
-                    let editing = st.doc.symbol_edit.as_ref().map(|e| e.layer);
-                    if let Some(synced) = &synced
-                        && symbol_synced.is_ok()
-                        && editing.is_some()
-                        && before.symbol_edit.as_ref().map(|e| e.layer) == editing
-                    {
-                        let art =
-                            |d: &Document| d.symbol_edit.as_ref().and_then(|e| d.symbols.iter().find(|x| x.name == e.symbol)).map(|x| x.art.clone());
-                        let old = art(&st.doc);
-                        symbol_synced = cmd::symboledit::sync(synced, Arc::make_mut(&mut st.doc));
-                        let new = art(&st.doc);
-                        if symbol_synced.is_ok() && !matches!((&old, &new), (Some(a), Some(b)) if Arc::ptr_eq(a, b)) {
-                            let resynced = st.doc.clone();
-                            let last = resolved.as_ref().or(st.inline_resolved.as_ref());
-                            if let Some(m) = cmd::inline::refresh(last, synced, Arc::make_mut(&mut st.doc)) {
-                                resolved = Some((st.doc.clone(), m));
-                            }
-                            if !st.doc.text_threads.is_empty() {
-                                cmd::threads::reflow(&resynced, Arc::make_mut(&mut st.doc));
-                            }
-                        }
-                    }
-                    let synced_art = symbol_synced.and_then(|()| {
-                        // Final symbol art, Shaper fills and Dimension lines can move ports.
-                        if st.doc.symbol_edit.is_some() || ((shaper_changed || dim_changed) && bound_art_changed(&st.doc, &bound_art)) {
-                            let before_route = st.doc.clone();
-                            refresh_connectors_after_art(&mut st.doc, &mut st.selection)?;
-                            if st.doc.symbol_edit.is_some() {
-                                cmd::symboledit::sync(&before_route, Arc::make_mut(&mut st.doc))?;
-                            }
-                            if st.doc.mask_edit.is_some() {
-                                cmd::maskedit::sync(Arc::make_mut(&mut st.doc));
-                            }
-                        }
-                        Ok(())
-                    });
-                    // Asset Export: assets let go of deleted art.
-                    if !st.doc.assets.is_empty() {
-                        Arc::make_mut(&mut st.doc).prune_assets();
-                    }
-                    // Variables: bindings let go of deleted art.
-                    if !st.doc.variables.bindings.is_empty() {
-                        Arc::make_mut(&mut st.doc).prune_variable_bindings();
-                    }
-                    st.inline_resolved = resolved;
-                    spread.created_meshes = select_created_meshes(&before, &st.doc, &mut st.selection, mesh_effect);
-                    if let Err(e) = synced_art {
-                        Err(e)
-                    } else if st.doc.too_deep(Some(&before)) {
-                        // Deeper trees overflow the stack of what walks them.
-                        Err(EngineError::Other(TOO_DEEP.into()))
-                    } else if doc_sane(&st.doc, &st.selection) && objects_in_range(&st.doc, &spread.edited) && objects_in_range(&st.doc, check_ids) {
-                        Ok(v)
-                    } else {
-                        Err(EngineError::Other("result would exceed the canvas (coordinates out of range)".into()))
-                    }
-                }
-            },
-            Err(e) => Err(e),
-        };
+        let edit = Edit { before: &before, before_sel: &before_sel, propagate_from_before, check_ids, mesh_effect };
+        let result = f(Arc::make_mut(&mut st.doc), &mut st.selection).and_then(|v| {
+            let spread = settle(&mut st.doc, &mut st.selection, &edit, st.global_edit.as_ref(), &mut st.inline_resolved)?;
+            Ok((v, spread))
+        });
         let r = match result {
             Ok(v) => {
                 st.selection.prune(&st.doc);
@@ -449,7 +319,7 @@ impl Session {
         if r.is_ok() && self.depth == 0 && !self.in_tool_actions {
             self.trim_histories();
         }
-        r.map(|value| (value, spread))
+        r
     }
 
     /// [`Session::edit`] with the step named `template`, its `{name}` placeholder filled with `name`
@@ -1662,4 +1532,151 @@ fn standalone_batch_step((command, mut params): (String, Value)) -> Value {
         }
     }
     serde_json::json!({ "command": command, "params": params, "standalonePaints": true })
+}
+
+/// An edit to [`settle`]: the document and selection before it, and what it asks of the passes.
+pub(crate) struct Edit<'a> {
+    pub before: &'a Document,
+    pub before_sel: &'a Selection,
+    /// Global Edit also takes its model from the selection before the edit.
+    pub propagate_from_before: bool,
+    /// Objects that must stay on the canvas whether or not they are selected.
+    pub check_ids: &'a [NodeId],
+    pub mesh_effect: MeshEffect<'a>,
+}
+
+/// Settles `doc` after `edit`: what follows other art follows it (Global Edit members, objects on
+/// paths, connectors, dimensions, Shaper groups, inline graphics, text wrap, threads, the symbol or
+/// mask being edited) and what refers to art lets go of deleted art. `inline` is the inline
+/// graphics' cache. Returns the Global Edit members it reached. Refuses a result too deep or off
+/// the canvas. For [`Session::edit`], and for `document.patch` beneath an interaction, which edits
+/// the interaction's documents itself.
+pub(crate) fn settle(
+    doc: &mut Arc<Document>,
+    selection: &mut Selection,
+    edit: &Edit<'_>,
+    global_edit: Option<&cmd::globaledit::GlobalEdit>,
+    inline: &mut Option<cmd::inline::Resolved>,
+) -> Result<Propagation> {
+    let &Edit { before, before_sel, propagate_from_before, check_ids, mesh_effect } = edit;
+    // The Global Edit members the edit reached besides the selection.
+    let mut spread = Propagation::default();
+    let d = Arc::make_mut(doc);
+    // Global Edit: the other members take what the edit changed about the one it edited.
+    if let Some(ge) = global_edit {
+        let selected_before = if propagate_from_before { before_sel.objects.as_slice() } else { &[] };
+        spread = cmd::globaledit::propagate(before, d, ge, [selected_before, &selection.objects], mesh_effect)?;
+    }
+    cmd::refresh_positional_masks(before, d);
+    // Pixel-aligned objects the edit changed go back on the pixel grid.
+    cmd::refresh_pixel_aligned(before, d);
+    // Color masks of images whose own pixels the edit replaced are made for the new ones.
+    cmd::refresh_color_masks(Some(before), d);
+    // Objects attached to a path follow it, and dimensions follow the art they measure.
+    let placed = cmd::objects_on_path::refresh(before, d);
+    // Pixel-aligned members that placing moved go back on the pixel grid.
+    cmd::keep_aligned_in(d, &placed);
+    let mut bound_art = vec![];
+    if let Some(before_route) = cmd::connector::refresh(doc, Some((before, before_sel)), selection, Some(&mut bound_art)) {
+        let d = Arc::make_mut(doc);
+        let placed = cmd::objects_on_path::refresh(&before_route, d);
+        cmd::keep_aligned_in(d, &placed);
+    }
+    let bound_art = bound_art.into_iter().map(|id| (id, bound_node(doc, id))).collect::<Vec<_>>();
+    let (shaper_changed, dim_changed) = refresh_shaper_and_dimensions(before, Arc::make_mut(doc))?;
+    if shaper_changed {
+        cmd::refresh_positional_masks(before, Arc::make_mut(doc));
+    }
+    // Attached Shaper groups whose art was rebuilt go back on their path.
+    if shaper_changed || dim_changed {
+        let d = Arc::make_mut(doc);
+        let placed = cmd::objects_on_path::refresh(before, d);
+        cmd::keep_aligned_in(d, &placed);
+    }
+    // Symbol editing: the symbol follows its art on the editing layer, before inline graphics
+    // follow their symbols.
+    let mut symbol_synced = if doc.symbol_edit.is_some() {
+        // Store internal routes before instance bounds and inline graphics follow the symbol.
+        let refreshed =
+            if (shaper_changed || dim_changed) && bound_art_changed(doc, &bound_art) { refresh_connectors_after_art(doc, selection) } else { Ok(()) };
+        refreshed.and_then(|()| cmd::symboledit::sync(before, Arc::make_mut(doc)))
+    } else {
+        Ok(())
+    };
+    // Inline graphics in text follow their symbols.
+    let measured = cmd::inline::refresh(inline.as_ref(), before, Arc::make_mut(doc));
+    let mut resolved = measured.map(|m| (doc.clone(), m));
+    // The document the passes below start from, for the symbol to follow what they change on its
+    // editing layer.
+    let synced = doc.symbol_edit.is_some().then(|| doc.clone());
+    // Text Wrap: area type follows its wrap objects; then threads re-flow.
+    cmd::textwrap::refresh(before, Arc::make_mut(doc));
+    // Type in no thread numbers its list paragraphs from 1 (before the mask copies its editing
+    // layer's art).
+    cmd::threads::restart_unthreaded_counts(doc);
+    // Opacity-mask editing: the mask follows its art on the editing layer.
+    if doc.mask_edit.is_some() {
+        cmd::maskedit::sync(Arc::make_mut(doc));
+    }
+    // Threaded text re-flows when any of its frames changed.
+    if !doc.text_threads.is_empty() {
+        cmd::threads::reflow(before, Arc::make_mut(doc));
+    }
+    // Symbol editing: the symbol also takes the text wrap, list numbering and re-flow those passes
+    // gave its editing layer; when that changes the symbol, its inline graphics follow it and the
+    // threads they are in re-flow.
+    let editing = doc.symbol_edit.as_ref().map(|e| e.layer);
+    if let Some(synced) = &synced
+        && symbol_synced.is_ok()
+        && editing.is_some()
+        && before.symbol_edit.as_ref().map(|e| e.layer) == editing
+    {
+        let art = |d: &Document| d.symbol_edit.as_ref().and_then(|e| d.symbols.iter().find(|x| x.name == e.symbol)).map(|x| x.art.clone());
+        let old = art(doc);
+        symbol_synced = cmd::symboledit::sync(synced, Arc::make_mut(doc));
+        let new = art(doc);
+        if symbol_synced.is_ok() && !matches!((&old, &new), (Some(a), Some(b)) if Arc::ptr_eq(a, b)) {
+            let resynced = doc.clone();
+            let last = resolved.as_ref().or(inline.as_ref());
+            if let Some(m) = cmd::inline::refresh(last, synced, Arc::make_mut(doc)) {
+                resolved = Some((doc.clone(), m));
+            }
+            if !doc.text_threads.is_empty() {
+                cmd::threads::reflow(&resynced, Arc::make_mut(doc));
+            }
+        }
+    }
+    let synced_art = symbol_synced.and_then(|()| {
+        // Final symbol art, Shaper fills and Dimension lines can move ports.
+        if doc.symbol_edit.is_some() || ((shaper_changed || dim_changed) && bound_art_changed(doc, &bound_art)) {
+            let before_route = doc.clone();
+            refresh_connectors_after_art(doc, selection)?;
+            if doc.symbol_edit.is_some() {
+                cmd::symboledit::sync(&before_route, Arc::make_mut(doc))?;
+            }
+            if doc.mask_edit.is_some() {
+                cmd::maskedit::sync(Arc::make_mut(doc));
+            }
+        }
+        Ok(())
+    });
+    // Asset Export: assets let go of deleted art.
+    if !doc.assets.is_empty() {
+        Arc::make_mut(doc).prune_assets();
+    }
+    // Variables: bindings let go of deleted art.
+    if !doc.variables.bindings.is_empty() {
+        Arc::make_mut(doc).prune_variable_bindings();
+    }
+    *inline = resolved;
+    spread.created_meshes = select_created_meshes(before, doc, selection, mesh_effect);
+    synced_art?;
+    if doc.too_deep(Some(before)) {
+        // Deeper trees overflow the stack of what walks them.
+        Err(EngineError::Other(TOO_DEEP.into()))
+    } else if doc_sane(doc, selection) && objects_in_range(doc, &spread.edited) && objects_in_range(doc, check_ids) {
+        Ok(spread)
+    } else {
+        Err(EngineError::Other("result would exceed the canvas (coordinates out of range)".into()))
+    }
 }
