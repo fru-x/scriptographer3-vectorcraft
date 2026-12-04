@@ -369,6 +369,8 @@ fn on_frame_keeps_changing_the_document<E: Engine>() {
     let (mut s, a, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "var item = project.activeLayer.firstChild\nfunction onFrame(event) { item.position += [10, 0] }").unwrap();
@@ -383,10 +385,13 @@ fn scripts_without_on_frame_stop<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "project.activeLayer.firstChild.position += [10, 0]").unwrap();
-    runtime.run_timers(20.0).unwrap();
+    runtime.set_time(20.0);
+    runtime.run_timers().unwrap();
     assert!(!runtime.is_running(), "once the view has updated, nothing is left to run");
 }
 
@@ -395,7 +400,8 @@ fn scripts_without_on_frame_stop<E: Engine>() {
 fn frame<E: Engine>(s: &mut Session, runtime: &mut Runtime<E>, scope: &vectorcraft_scriptographer::Scope<E::Handle>, now: f64) {
     let st = s.active().unwrap();
     runtime.bind(scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
-    runtime.run_timers(now).unwrap();
+    runtime.set_time(now);
+    runtime.run_timers().unwrap();
     for patch in runtime.take_patches().unwrap() {
         let result = s.execute("document.patch", &patch.params).unwrap();
         let st = s.active().unwrap();
@@ -407,6 +413,8 @@ fn edits_made_while_a_script_runs_stay<E: Engine>() {
     let (mut s, a, b) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -563,14 +571,19 @@ fn a_held_mouse_drags_at_the_event_interval<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "tool.eventInterval = 10\nfunction onMouseDrag(event) { console.log('drag', event.point.x, event.count) }").unwrap();
     runtime.mouse_event(&scope, MouseEvent::Down, (5.0, 0.0), Modifiers::default(), 0.0).unwrap();
-    runtime.run_timers(15.0).unwrap();
-    runtime.run_timers(30.0).unwrap();
+    runtime.set_time(15.0);
+    runtime.run_timers().unwrap();
+    runtime.set_time(30.0);
+    runtime.run_timers().unwrap();
     runtime.mouse_event(&scope, MouseEvent::Up, (5.0, 0.0), Modifiers::default(), 0.03).unwrap();
-    runtime.run_timers(45.0).unwrap();
+    runtime.set_time(45.0);
+    runtime.run_timers().unwrap();
     assert_eq!(runtime.take_output(), ["drag 5 0", "drag 5 1"], "it drags while held, and not after");
 }
 
@@ -612,6 +625,8 @@ fn edits_to_objects_a_script_made_reach_it<E: Engine>() {
     let (mut s, _, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime
@@ -1483,7 +1498,7 @@ fn rasters_go_in_once_their_images_load<E: Engine>() {
     let start = std::time::Instant::now();
     while turn(&mut s, &mut runtime) < 3 && start.elapsed() < std::time::Duration::from_secs(2) {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        runtime.run_timers(start.elapsed().as_secs_f64() * 1000.0).unwrap();
+        runtime.run_timers().unwrap();
     }
     assert_eq!(runtime.take_output(), Vec::<String>::new());
     let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
@@ -1702,12 +1717,16 @@ fn later_changes_leave_nothing_running<E: Engine>() {
     let (s, _, _) = document();
     let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    // Stepped time, from the start:
+    runtime.set_time(0.0);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
     runtime.execute(&scope, "setTimeout(() => project.activeLayer.firstChild.fillColor = 'red', 20)").unwrap();
     // The frame Paper.js asks for after each run:
-    runtime.run_timers(17.0).unwrap();
-    runtime.run_timers(20.0).unwrap();
+    runtime.set_time(17.0);
+    runtime.run_timers().unwrap();
+    runtime.set_time(20.0);
+    runtime.run_timers().unwrap();
     assert!(!runtime.is_running());
 }
 
