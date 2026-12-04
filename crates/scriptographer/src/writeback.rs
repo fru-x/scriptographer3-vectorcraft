@@ -871,11 +871,23 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         let now = props.get(key).unwrap_or(&Json::Null);
         (now != before.get(key).unwrap_or(&Json::Null)).then_some(now)
     };
+    // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
+    let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
     if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
         appearance.set_fill(fill);
     }
+    if let Some(alpha) = alpha("fillColor")
+        && let Some(fill) = appearance.fill_mut()
+    {
+        fill.opacity = alpha;
+    }
     if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
         appearance.set_stroke(stroke);
+    }
+    if let Some(alpha) = alpha("strokeColor")
+        && let Some(stroke) = appearance.stroke_mut()
+    {
+        stroke.opacity = alpha;
     }
     if let Some(order) = changed("paintOrder") {
         appearance.set_stroke_first(order.as_str() == Some("stroke"));
