@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use vectorcraft_doc::{Document, NodeId, Selection};
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::worker::{Pointer, Reply, Request, Work, Worker};
-use vectorcraft_scriptographer::{Key, Modifiers, MouseEvent, PaletteEvent, Selected, Setup};
+use vectorcraft_scriptographer::{DocumentFile, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Selected, Setup};
 use vectorcraft_tools::Cursor;
 use web_time::Instant;
 
@@ -804,7 +804,7 @@ fn is_drawn_stale(app: &VectorcraftApp, script: &Running) -> bool {
         && (Some(drawn.overlay.view) != app.scripts.view || !Arc::ptr_eq(&drawn.doc, &state.doc) || drawn.selection != state.selection)
 }
 
-/// Sends `work` to the script, with the active document.
+/// Sends `work` to the script, with the open documents, the active one `uid`.
 fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<(), String> {
     let index = match &work {
         Work::Switch(uid) => app.session.documents().iter().position(|d| d.uid == *uid),
@@ -839,12 +839,23 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<()
     let paint = &app.session.paint;
     let text = app.session.new_type_style();
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &text.fill);
-    script.seen = Some(doc.clone());
-    script.selection = Some(selection.clone());
+    script.seen = Some(doc);
+    script.selection = Some(selection);
     script.uid = Some(uid);
     // Its draw handlers draw for the view of the active document, the one the canvas shows:
     let view = app.scripts.view.filter(|_| app.session.active_index() == Some(index));
-    script.worker.send(Request::Run { uid, doc, selection, artboard, style, view, layer, work });
+    let documents = app
+        .session
+        .documents()
+        .iter()
+        .map(|st| OpenDocument {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
+        })
+        .collect();
+    script.worker.send(Request::Run { uid, documents, artboard, style, view, layer, work });
     Ok(())
 }
 
@@ -873,8 +884,21 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                 #[cfg(not(target_arch = "wasm32"))]
                 return None;
             }
-            Reply::Done { output, error, wake, effects, tool, keys, palettes, open, listening, keep_alive, overlay, .. } => {
+            Reply::Done { output, error, wake, effects, tool, keys, palettes, open, listening, keep_alive, overlay, view, layer, artboard } => {
                 show_output(app, output);
+                // What the script changed of its window's view and its project's active layer and
+                // artboard goes back to the document's window and current layer.
+                if let Some(matrix) = view.filter(|_| script.uid.is_some() && script.uid == app.session.active().map(|d| d.uid)) {
+                    set_view(app, matrix);
+                }
+                if let (Some(layer), Some(uid)) = (layer, script.uid)
+                    && let Err(e) = run_in(app, uid, "layer.setCurrent", json!({ "id": layer.0 }))
+                {
+                    failed.get_or_insert(e);
+                }
+                if let (Some(id), Some(uid)) = (artboard, script.uid) {
+                    show_artboard(app, uid, id);
+                }
                 script.busy = None;
                 // Counted from now: the runtime says how many milliseconds until its next turn.
                 script.wake = wake.and_then(|ms| Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()).map(|wait| Instant::now() + wait);
@@ -1711,6 +1735,41 @@ fn write_back(
         }
     }
     Ok(())
+}
+
+/// Sets the active document's window to show the view a script set: its doc-to-view `matrix`
+/// (`[a, b, c, d, tx, ty]`, in the canvas's points) as a zoom, the point at the canvas's centre and
+/// a rotation, through the view commands.
+fn set_view(app: &mut VectorcraftApp, matrix: [f64; 6]) {
+    let Some(canvas) = app.scripts.view else {
+        return;
+    };
+    let scale = matrix[0].hypot(matrix[1]);
+    let to_view = Affine::new(matrix);
+    if !(scale.is_finite() && scale > 0.0 && to_view.determinant().abs() > f64::EPSILON) {
+        return;
+    }
+    let center = to_view.inverse() * Point::new(canvas.width / 2.0, canvas.height / 2.0);
+    // The window's zoom counts before the interface's scaling, the canvas's after it.
+    let percent = crate::state::zoom_display_percent(scale * f64::from(app.ui_scaling()), app.print_ppi());
+    let angle = matrix[1].atan2(matrix[0]).to_degrees();
+    for (id, params) in [("view.setZoom", json!({ "zoom": percent, "center": [center.x, center.y] })), ("view.rotate", json!({ "angle": angle }))] {
+        if let Err(e) = app.run(id, params) {
+            app.status(e);
+        }
+    }
+}
+
+/// Makes the artboard `id` the active one of the document `uid`'s window, as the script made it its
+/// project's: the window's artboard is the one the document's commands take as active.
+fn show_artboard(app: &mut VectorcraftApp, uid: u64, id: u32) {
+    let documents = app.session.documents();
+    let Some((at, st)) = documents.iter().enumerate().find(|(_, st)| st.uid == uid) else { return };
+    if let Some(index) = st.doc.artboards.iter().position(|a| a.id == id)
+        && let Some(view) = app.views.get_mut(at)
+    {
+        view.artboard = index;
+    }
 }
 
 /// Runs the command `id` in the document `uid`: as the app runs it in the active document, and in

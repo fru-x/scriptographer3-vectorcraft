@@ -2203,3 +2203,42 @@ fn a_tool_script_gets_the_systems_times() {
     let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
     assert_eq!(log, ["down 1000", "drag 1012", "drag 0"]);
 }
+
+/// A script's `view` is its document's window, and its project's active layer the document's
+/// current layer: what the script changes of them goes back to the window and the document.
+#[test]
+fn a_script_zooms_the_window_and_activates_a_layer() {
+    let (mut app, _) = app();
+    app.run("layer.new", json!({})).unwrap();
+    let ctx = ctx(&app);
+    app.view_mut().unwrap().rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    frame_due(&mut app, &ctx, 0.0);
+    let layers: Vec<u64> = app.session.doc().unwrap().doc.layers.iter().map(|l| l.id.0).collect();
+    let current = app.session.active().unwrap().current_layer().unwrap().0;
+    let other = *layers.iter().find(|l| **l != current).unwrap();
+    let zoom = |app: &VectorcraftApp| app.canvas_view().unwrap().zoom;
+    let before = zoom(&app);
+    let path = tempfile_path::Path::new(&format!(
+        "console.log(view.zoom == {before})\nview.zoom *= 2\nproject.layers.find(l => l.key == {other}).activate()"
+    ));
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    settle(&mut app, &ctx, 0.1);
+    assert_eq!(app.scripts.log().first().map(|l| l.text.as_str()), Some("true"), "the script sees the window's zoom");
+    assert!((zoom(&app) - before * 2.0).abs() < 1e-6, "the window zoomed in: {} from {before}", zoom(&app));
+    assert_eq!(app.session.active().unwrap().current_layer().map(|l| l.0), Some(other), "the layer it activated is current");
+}
+
+/// The window's artboard is the project's active one: a script sees it, and the one it makes active
+/// becomes the window's.
+#[test]
+fn a_script_activates_an_artboard_of_the_window() {
+    let (mut app, _) = app();
+    app.run("artboard.new", json!({"x": 600, "y": 0, "width": 200, "height": 100})).unwrap();
+    let ctx = ctx(&app);
+    app.view_mut().unwrap().artboard = 0;
+    let path = tempfile_path::Path::new("console.log(project.activeArtboard.index)\nproject.activeArtboard = project.artboards[1]");
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    settle(&mut app, &ctx, 0.1);
+    assert_eq!(app.scripts.log().first().map(|l| l.text.as_str()), Some("0"), "the script sees the window's artboard");
+    assert_eq!(app.view().unwrap().artboard, 1, "the artboard it activated is the window's");
+}
