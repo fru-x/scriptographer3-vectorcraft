@@ -619,6 +619,28 @@ fn scripts_without_handlers_have_no_tool<E: Engine>() {
     assert!(!runtime.has_tool(&scope).unwrap());
 }
 
+/// Layers added, removed or reordered in the app reach a script that runs.
+fn the_layer_list_reaches_the_script<E: Engine>() {
+    let (mut s, _, _) = document();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    let mut layers = |s: &Session| {
+        let st = s.active().unwrap();
+        runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+        runtime.execute(&scope, "console.log(project.layers.map(layer => layer.key).join())").unwrap();
+        runtime.take_output().join(" ")
+    };
+    let keys = |s: &Session| s.active().unwrap().doc.layers.iter().map(|l| l.id.0.to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(layers(&s), keys(&s));
+    s.execute("layer.new", &json!({})).unwrap();
+    assert_eq!(layers(&s), keys(&s), "a new layer");
+    let [bottom, top] = [0, 1].map(|i| s.active().unwrap().doc.layers[i].id.0);
+    s.execute("layer.move", &json!({"ids": [bottom], "target": top, "place": "above"})).unwrap();
+    assert_eq!(layers(&s), keys(&s), "a layer moved");
+    s.execute("layer.delete", &json!({"ids": [top]})).unwrap();
+    assert_eq!(layers(&s), keys(&s), "a layer deleted");
+}
+
 /// A path the script made and the document then gave an id is reloaded like any other when the
 /// user changes it (`invalidate()` on an item that was never a shell).
 fn edits_to_objects_a_script_made_reach_it<E: Engine>() {
@@ -2246,6 +2268,11 @@ macro_rules! engine_tests {
             #[test]
             fn scripts_without_handlers_have_no_tool() {
                 super::scripts_without_handlers_have_no_tool::<$engine>();
+            }
+
+            #[test]
+            fn the_layer_list_reaches_the_script() {
+                super::the_layer_list_reaches_the_script::<$engine>();
             }
 
             #[test]
