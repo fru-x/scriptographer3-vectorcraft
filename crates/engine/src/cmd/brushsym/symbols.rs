@@ -279,6 +279,9 @@ pub(crate) fn instance_in_place(d: &mut Document, ids: &[NodeId], name: &str, xf
 /// instances' transforms: they show the new art through them. A new symbol has its natural size
 /// unset, so Place puts its art at 100%.
 pub(crate) fn set_symbol(d: &mut Document, name: &str, art: &Node) -> std::result::Result<(), String> {
+    if d.symbol_edit.as_ref().is_some_and(|e| e.symbol == name) {
+        return Err(format!("symbol `{name}` is being edited"));
+    }
     let art = Arc::new(d.reid(art));
     match d.symbols.iter_mut().find(|s| s.name == name) {
         Some(symbol) => symbol.art = art,
