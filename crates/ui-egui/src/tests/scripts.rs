@@ -1095,6 +1095,34 @@ fn a_failing_init_script_says_which_folder_it_is_in() {
     assert!(errors.iter().any(|e| e.starts_with("Mine/Sub/__init__.js:")), "{errors:?}");
 }
 
+/// A folder whose `__init__` script failed is marked, and a successful rerun clears it.
+#[test]
+fn a_failing_init_script_marks_its_folder_and_a_successful_one_clears_it() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-error-mark");
+    std::fs::create_dir(folder.0.join("Bad")).unwrap();
+    std::fs::create_dir(folder.0.join("Good")).unwrap();
+    let bad = folder.0.join("Bad").join("__init__.js");
+    std::fs::write(&bad, "throw new Error('boom')").unwrap();
+    std::fs::write(folder.0.join("Good").join("__init__.js"), "console.log('ok')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    let ctx = egui::Context::default();
+    crate::scripts::frame(&mut app, &ctx, 0.0);
+
+    let failed = app.scripts.failed_init_folders();
+    assert!(failed.contains(&folder.0.join("Bad")), "the failing folder is marked: {failed:?}");
+    assert!(!failed.contains(&folder.0.join("Good")), "a successful folder is not marked: {failed:?}");
+
+    // Fix the script, then change the folder list so the __init__ scripts run again.
+    std::fs::write(&bad, "console.log('fixed')").unwrap();
+    let other = TempFolder::new("init-error-mark-other");
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine"), other.script_folder("Other")];
+    crate::scripts::frame(&mut app, &ctx, 1.0);
+
+    let failed = app.scripts.failed_init_folders();
+    assert!(!failed.contains(&folder.0.join("Bad")), "a successful rerun clears the mark: {failed:?}");
+}
+
 /// A folder the panel hides, with a `.` or a `__`, holds no init scripts: nothing runs from what
 /// the panel can't show.
 #[test]

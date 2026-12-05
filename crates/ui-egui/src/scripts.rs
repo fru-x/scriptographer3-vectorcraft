@@ -91,6 +91,8 @@ pub struct Scripts {
     /// The paths of the shown scripts folders whose `__init__` scripts ran, sorted: a folder's name
     /// or place is no reason to run them again.
     initialized: Option<Vec<String>>,
+    /// The `__init__` scripts whose last run failed, so the panel can mark their folder.
+    failed_inits: BTreeSet<PathBuf>,
     /// The tool script the Scriptographer Tool button stands for: the last one run, until it fails.
     tool: Option<ToolScript>,
     /// Whether the Scriptographer Tool is the active tool: the canvas then sends its pointer events to
@@ -382,9 +384,10 @@ impl Scripts {
         self.tree.as_ref().map_or(&[], |(_, entries)| entries)
     }
 
-    /// Lists the scripts folders again when they show next.
+    /// Lists the scripts folders again when they show next, and runs their `__init__` scripts again.
     pub(crate) fn forget_tree(&mut self) {
         self.tree = None;
+        self.initialized = None;
     }
 
     /// How many scripts listing the folders read and parsed, so a test can check that listing them
@@ -397,6 +400,21 @@ impl Scripts {
     /// The script or folder just created, once.
     pub(crate) fn take_created(&mut self) -> Option<PathBuf> {
         self.created.take()
+    }
+
+    /// Remembers that an `__init__` script failed to start, so its folder shows it.
+    pub(crate) fn mark_init_failed(&mut self, path: &Path) {
+        self.failed_inits.insert(path.to_path_buf());
+    }
+
+    /// Clears the failure mark of an `__init__` script that started successfully.
+    pub(crate) fn clear_init_failed(&mut self, path: &Path) {
+        self.failed_inits.remove(path);
+    }
+
+    /// The folders that contain a `__init__` script whose last run failed.
+    pub(crate) fn failed_init_folders(&self) -> BTreeSet<PathBuf> {
+        self.failed_inits.iter().filter_map(|p| p.parent().map(PathBuf::from)).collect()
     }
 }
 
@@ -835,14 +853,24 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
         let folders = app.ui.scriptographer_folders.clone();
         app.scripts.initialized = Some(listed);
         let mut count = 0;
+        let mut seen = BTreeSet::new();
         for folder in folders.iter().filter(|f| f.visible) {
             let root = Path::new(&folder.path);
             for path in init_scripts(root, 0, &mut count) {
+                seen.insert(path.clone());
                 // A failing script says so in the log, under the folder's name and its path in it.
                 let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
                 let name = format!("{}/{relative}", folder.name);
-                let _ = run_with(app, &json!({ "path": path.to_string_lossy() }), true, Some(name));
+                match run_with(app, &json!({ "path": path.to_string_lossy() }), true, Some(name)) {
+                    Ok(_) => app.scripts.clear_init_failed(&path),
+                    Err(_) => app.scripts.mark_init_failed(&path),
+                }
             }
+        }
+        // Drop marks for __init__ scripts that no longer exist. When the scan hit MAX_ENTRIES it
+        // may have missed some, so only prune on a complete scan.
+        if count < MAX_ENTRIES {
+            app.scripts.failed_inits.retain(|p| seen.contains(p));
         }
         notify(app, "onStartup");
     }

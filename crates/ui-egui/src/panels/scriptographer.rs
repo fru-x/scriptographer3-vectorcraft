@@ -104,6 +104,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         let tree = ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::ScrollArea::vertical().id_salt("scriptographer-tree").auto_shrink([false, false]).show(ui, |ui| {
                 let focused = super::key_panel(app) == Some(ID);
+                let failed = app.scripts.failed_init_folders();
                 let entries = app.scripts.tree(&folders, false);
                 let mut rows = Vec::new();
                 flatten(entries, 0, &open, &mut rows);
@@ -115,6 +116,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                         running: running.contains(&entry.path),
                         active: active.as_deref() == Some(&entry.path),
                         scroll: scroll && selected.as_deref() == Some(&entry.path),
+                        failed_init: failed.contains(&entry.path),
                     };
                     let action = row(ui, depth, entry, state);
                     clicked |= action.is_some();
@@ -282,9 +284,11 @@ struct Row {
     active: bool,
     /// The keys moved the selection here: the tree scrolls to it.
     scroll: bool,
+    /// The folder has an `__init__` script whose last run failed.
+    failed_init: bool,
 }
 
-fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active, scroll }: Row) -> Option<Action> {
+fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active, scroll, failed_init }: Row) -> Option<Action> {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     if scroll {
@@ -298,7 +302,7 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
     let x = rect.left() + 4.0 + depth as f32 * INDENT;
     let icon_rect = |x: f32| egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), vec2(14.0, 14.0));
     let mut action = None;
-    let icon = match &entry.kind {
+    let (icon, icon_tint) = match &entry.kind {
         EntryKind::Folder(_) => {
             let disclosure = icon_rect(x);
             let toggle = ui.interact(disclosure, ui.scope_id().with(("scriptographer-disclosure", &entry.path)), Sense::click());
@@ -306,24 +310,27 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
             if toggle.clicked() {
                 action = Some(Action::Toggle);
             }
-            "folder-open"
+            ("folder-open", if failed_init { t.error } else { t.icon })
         }
-        EntryKind::Script { tool } => {
-            if *tool {
-                "dc-scriptographer-tool"
-            } else {
-                "file-code"
-            }
-        }
+        EntryKind::Script { tool } => (if *tool { "dc-scriptographer-tool" } else { "file-code" }, t.icon),
     };
     // The tool script the Scriptographer Tool stands for has the coloured pencil, as in the original Scriptographer.
     if active {
         icons::paint(ui, "dc-scriptographer-tool-active", icon_rect(x + 16.0), egui::Color32::WHITE);
     } else {
-        icons::paint(ui, icon, icon_rect(x + 16.0), t.icon);
+        icons::paint(ui, icon, icon_rect(x + 16.0), icon_tint);
     }
     let color = if running { t.accent } else { t.text_strong };
-    ui.painter().text(egui::pos2(x + 36.0, rect.center().y), Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.5), color);
+    let name_pos = egui::pos2(x + 36.0, rect.center().y);
+    ui.painter().text(name_pos, Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.5), color);
+    let resp = if failed_init {
+        let galley = ui.painter().layout_no_wrap(entry.name.clone(), FontId::proportional(12.5), color);
+        let warn = egui::Rect::from_center_size(egui::pos2(name_pos.x + galley.size().x + 10.0, rect.center().y), vec2(10.0, 10.0));
+        icons::paint(ui, "triangle", warn, t.error);
+        resp.on_hover_text(tl!("A script in this folder failed to start. See the console."))
+    } else {
+        resp
+    };
     if action.is_none() {
         if resp.double_clicked() {
             action = Some(match entry.kind {
