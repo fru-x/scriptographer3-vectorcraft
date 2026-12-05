@@ -198,15 +198,12 @@ impl<E: Engine> Documents<E> for Runtime<E> {
 
     fn selected(&mut self, scope: &Scope<E::Handle>) -> Result<Selected, Error> {
         self.engine().with_call(|call| {
-            // Each in one call, as it may be large:
             let project = object(call, scope.handle(), "project")?;
-            let mut read = |native: &str| {
-                let json = crate::call_bundle(call, native, &[Value::Js(project.clone())])?;
-                call.to_string(&json)
-            };
+            let json = crate::call_bundle(call, "getSelection", &[Value::Js(project)])?;
             let parse = |e: serde_json::Error| Error::Script(format!("reading the selection: {e}"));
-            let keys: Vec<f64> = serde_json::from_str(&read("getSelectedKeys")?).map_err(parse)?;
-            let segments: Vec<(f64, Vec<AnchorRef>)> = serde_json::from_str(&read("getSelectedSegments")?).map_err(parse)?;
+            let mut read: Json = serde_json::from_str(&call.to_string(&json)?).map_err(parse)?;
+            let keys: Vec<f64> = serde_json::from_value(read["keys"].take()).map_err(parse)?;
+            let segments: Vec<(f64, Vec<AnchorRef>)> = serde_json::from_value(read["segments"].take()).map_err(parse)?;
             let anchors: BTreeMap<NodeId, BTreeSet<AnchorRef>> =
                 segments.into_iter().map(|(key, segments)| (NodeId(key as u64), segments.into_iter().collect())).collect();
             // A compound path whose own paths have selected segments is selected:
