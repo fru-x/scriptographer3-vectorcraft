@@ -104,11 +104,12 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         let tree = ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::ScrollArea::vertical().id_salt("scriptographer-tree").auto_shrink([false, false]).show(ui, |ui| {
                 let focused = super::key_panel(app) == Some(ID);
-                let failed = app.scripts.failed_init_folders();
+                let failed_inits = app.scripts.failed_inits().clone();
                 let entries = app.scripts.tree(&folders, false);
                 let mut rows = Vec::new();
                 flatten(entries, 0, &open, &mut rows);
                 for (depth, entry) in rows {
+                    let failed_init = failed_inits.iter().find(|(p, _)| p.parent() == Some(entry.path.as_path())).map(|(_, e)| e.clone());
                     let state = Row {
                         selected: selected.as_deref() == Some(&entry.path),
                         focused,
@@ -116,7 +117,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                         running: running.contains(&entry.path),
                         active: active.as_deref() == Some(&entry.path),
                         scroll: scroll && selected.as_deref() == Some(&entry.path),
-                        failed_init: failed.contains(&entry.path),
+                        failed_init,
                     };
                     let action = row(ui, depth, entry, state);
                     clicked |= action.is_some();
@@ -284,8 +285,8 @@ struct Row {
     active: bool,
     /// The keys moved the selection here: the tree scrolls to it.
     scroll: bool,
-    /// The folder has an `__init__` script whose last run failed.
-    failed_init: bool,
+    /// The error of an `__init__` script in this folder that failed to start.
+    failed_init: Option<String>,
 }
 
 fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active, scroll, failed_init }: Row) -> Option<Action> {
@@ -310,7 +311,7 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
             if toggle.clicked() {
                 action = Some(Action::Toggle);
             }
-            ("folder-open", if failed_init { t.error } else { t.icon })
+            ("folder-open", if failed_init.is_some() { t.error } else { t.icon })
         }
         EntryKind::Script { tool } => (if *tool { "dc-scriptographer-tool" } else { "file-code" }, t.icon),
     };
@@ -323,11 +324,11 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
     let color = if running { t.accent } else { t.text_strong };
     let name_pos = egui::pos2(x + 36.0, rect.center().y);
     ui.painter().text(name_pos, Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.5), color);
-    let resp = if failed_init {
+    let resp = if let Some(err) = &failed_init {
         let galley = ui.painter().layout_no_wrap(entry.name.clone(), FontId::proportional(12.5), color);
         let warn = egui::Rect::from_center_size(egui::pos2(name_pos.x + galley.size().x + 10.0, rect.center().y), vec2(10.0, 10.0));
         icons::paint(ui, "triangle", warn, t.error);
-        resp.on_hover_text(tl!("A script in this folder failed to start. See the console."))
+        resp.on_hover_text(format!("{err}\n{}", tl!("See the console.")))
     } else {
         resp
     };

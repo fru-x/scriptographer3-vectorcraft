@@ -20,7 +20,7 @@
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
@@ -91,8 +91,9 @@ pub struct Scripts {
     /// The paths of the shown scripts folders whose `__init__` scripts ran, sorted: a folder's name
     /// or place is no reason to run them again.
     initialized: Option<Vec<String>>,
-    /// The `__init__` scripts whose last run failed, so the panel can mark their folder.
-    failed_inits: BTreeSet<PathBuf>,
+    /// The `__init__` scripts whose last run failed, with the error, so the panel can mark their
+    /// folder and say what went wrong.
+    failed_inits: BTreeMap<PathBuf, String>,
     /// The tool script the Scriptographer Tool button stands for: the last one run, until it fails.
     tool: Option<ToolScript>,
     /// Whether the Scriptographer Tool is the active tool: the canvas then sends its pointer events to
@@ -402,9 +403,11 @@ impl Scripts {
         self.created.take()
     }
 
-    /// Remembers that an `__init__` script failed to start, so its folder shows it.
-    pub(crate) fn mark_init_failed(&mut self, path: &Path) {
-        self.failed_inits.insert(path.to_path_buf());
+    /// Remembers that an `__init__` script failed to start, so its folder shows it. Only the
+    /// error's first line is kept: the stack trace that follows repeats the script's absolute path.
+    pub(crate) fn mark_init_failed(&mut self, path: &Path, error: String) {
+        let error = error.lines().next().unwrap_or_default().to_owned();
+        self.failed_inits.insert(path.to_path_buf(), error);
     }
 
     /// Clears the failure mark of an `__init__` script that started successfully.
@@ -412,9 +415,9 @@ impl Scripts {
         self.failed_inits.remove(path);
     }
 
-    /// The folders that contain a `__init__` script whose last run failed.
-    pub(crate) fn failed_init_folders(&self) -> BTreeSet<PathBuf> {
-        self.failed_inits.iter().filter_map(|p| p.parent().map(PathBuf::from)).collect()
+    /// The `__init__` scripts whose last run failed, with their error.
+    pub(crate) fn failed_inits(&self) -> &BTreeMap<PathBuf, String> {
+        &self.failed_inits
     }
 }
 
@@ -863,14 +866,14 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
                 let name = format!("{}/{relative}", folder.name);
                 match run_with(app, &json!({ "path": path.to_string_lossy() }), true, Some(name)) {
                     Ok(_) => app.scripts.clear_init_failed(&path),
-                    Err(_) => app.scripts.mark_init_failed(&path),
+                    Err(e) => app.scripts.mark_init_failed(&path, e),
                 }
             }
         }
         // Drop marks for __init__ scripts that no longer exist. When the scan hit MAX_ENTRIES it
         // may have missed some, so only prune on a complete scan.
         if count < MAX_ENTRIES {
-            app.scripts.failed_inits.retain(|p| seen.contains(p));
+            app.scripts.failed_inits.retain(|p, _| seen.contains(p));
         }
         notify(app, "onStartup");
     }
