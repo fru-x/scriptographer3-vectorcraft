@@ -571,8 +571,9 @@ nothing truncated the reply is the plain summary. Both must be non-negative inte
 
 The write that pairs with it is `document.patch`: many node-level changes in that same JSON, as one undo step,
 for callers that keep their own copy of the art and write back what changed (scripts do). `remove` takes ids,
-`insert` new objects (`{parent, index?, node}`; their ids are replaced with new ones, returned as `ids`),
-`replace` objects by their id (a container sent without its children keeps them), and `order` sets a parent's
+`replace` objects by their id (a container sent without its children keeps them; one sent with them holds only
+what it held), `insert` new objects (`{parent, index?, node}`; their ids are replaced with new ones, returned as
+`ids`), and `order` sets a parent's
 children exactly, moving listed objects from elsewhere and placing the k-th insert with `{new: k}`. They apply in
 that order, after `images` (`[{mime, dataBase64}]`), which adds encoded images for the objects to show, each under
 its content key (`img` and the 64-bit FNV-1a hash of its bytes, in 16 hex digits), the `key` an image object names.

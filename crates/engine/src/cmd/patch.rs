@@ -22,7 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Patch Document",
         [],
         None,
-        "{label?: undo step name (default \"Edit\"), extend?: true adds to the newest undo step instead of recording one (for a caller whose last edit that step is), remove?: [ids], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], replace?: [object JSON with its id (a container sent without its children keeps them; one sent with them holds only objects it held, in any order)], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out, with the removes and the containers sent with their children that hold any of it), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON], tileType?: {type: grid|brickByRow|brickByColumn|hexByColumn|hexByRow, offset?: brick offset}, overlap?: {rightInFront?: bool, bottomInFront?: bool}, hSpacing?, vSpacing?, sizeTileToArt?: bool}] (a new pattern swatch, or an existing one's with what's given replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names)} applied in that order, the images, patterns and symbols first, as one undo step; during an interaction (a drag) it applies beneath it, leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {ids: [the new id of each insert], skipped?: [the objects left out], skippedPatterns?: [names], skippedSymbols?: [names]}",
+        "{label?: undo step name (default \"Edit\"), extend?: true adds to the newest undo step instead of recording one (for a caller whose last edit that step is; with none, it records one), remove?: [ids], replace?: [object JSON with its id (a container sent without its children keeps them; one sent with them holds only objects it held, in any order)], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out, with the removes and the containers sent with their children that hold any of it), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON], tileType?: {type: grid|brickByRow|brickByColumn|hexByColumn|hexByRow, offset?: brick offset}, overlap?: {rightInFront?: bool, bottomInFront?: bool}, hSpacing?, vSpacing?, sizeTileToArt?: bool}] (a new pattern swatch, or an existing one's with what's given replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names)} applied in that order, the images, patterns and symbols first, as one undo step; during an interaction (a drag) it applies beneath it, with no undo step of its own (label and extend don't apply), leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {ids: [the new id of each insert], skipped?: [the objects left out, and the parents whose order it left out], skippedLayers?: true (it left out the layer list's order), skippedPatterns?: [names], skippedSymbols?: [names]}",
         has_doc,
         patch
     )]
@@ -63,10 +63,11 @@ struct PatternEntry {
     options: PatternOptions,
 }
 
-/// What a patch left out: objects, and patterns and symbols by name.
+/// What a patch left out: objects, the layer list's order, and patterns and symbols by name.
 #[derive(Default)]
 struct Skipped {
     objects: Vec<u64>,
+    layers: bool,
     patterns: Vec<String>,
     symbols: Vec<String>,
 }
@@ -94,6 +95,9 @@ fn result(ids: &[u64], skipped: Option<Skipped>) -> Value {
     let mut result = json!({ "ids": ids });
     if let Some(skipped) = skipped {
         result["skipped"] = json!(skipped.objects);
+        if skipped.layers {
+            result["skippedLayers"] = json!(true);
+        }
         if !skipped.patterns.is_empty() {
             result["skippedPatterns"] = json!(skipped.patterns);
         }
@@ -206,6 +210,10 @@ fn apply(doc: &mut Document, ops: &Ops) -> Result<Vec<u64>> {
         super::brushsym::set_symbol(doc, name, art).map_err(|e| bad(CMD, format!("symbols: {e}")))?;
     }
     doc.remove_many(&ops.remove).map_err(|e| bad(CMD, format!("remove: {e}")))?;
+    // Before the inserts, so a container sent with its children keeps the new ones put in it.
+    for (node, keep) in &ops.replaces {
+        replace(doc, node.clone(), *keep)?;
+    }
     // New objects get new ids and go in at once, an order list then puts them in their place.
     let mut fresh = Vec::with_capacity(ops.inserts.len());
     for (parent, index, node) in &ops.inserts {
@@ -215,13 +223,22 @@ fn apply(doc: &mut Document, ops: &Ops) -> Result<Vec<u64>> {
         fresh.push(node.id);
         doc.insert(parent, index.unwrap_or(usize::MAX), node).map_err(|e| bad(CMD, format!("insert: {e}")))?;
     }
-    for (node, keep) in &ops.replaces {
-        replace(doc, node.clone(), *keep)?;
-    }
     // Text comes without its layout, which is a cache, so lay out what came:
-    let mut text: Vec<NodeId> = ops.replaces.iter().map(|(node, _)| node.id).collect();
-    text.extend(&fresh);
-    super::typecmd::refresh_bounds_of(doc, &text);
+    let mut written: Vec<NodeId> = ops.replaces.iter().map(|(node, _)| node.id).collect();
+    written.extend(&fresh);
+    super::typecmd::refresh_bounds_of(doc, &written);
+    // What came need not be selected, which is all an edit's own check covers, and a clipping
+    // group's bounds are its clip's: what was written is checked with all it holds, but for the
+    // children a container sent without them keeps.
+    let mut held = Vec::new();
+    let whole = ops.replaces.iter().filter(|(_, keep)| !*keep).map(|(node, _)| node.id).chain(fresh.iter().copied());
+    for node in whole.filter_map(|id| doc.node(id)) {
+        node.walk(&mut |n| held.push(n.id));
+    }
+    held.extend(ops.replaces.iter().filter(|(_, keep)| *keep).map(|(node, _)| node.id));
+    if !crate::sanity::objects_in_range(doc, &held) {
+        return Err(bad(CMD, "result would exceed the canvas (coordinates out of range)"));
+    }
     let orders = ops
         .orders
         .iter()
@@ -280,23 +297,32 @@ fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Res
     keep.changes(&it.doc, &st.doc);
     take_interactive_effects(&mut st.doc, &mut it.doc, ops, &keep);
     let skipped = leave_out(ops, &keep, &st.doc);
+    // A preview that Real-time Drawing off holds back leaves both the same document, which marks
+    // it as pending: they stay one.
+    let shared = Arc::ptr_eq(&it.doc, &st.doc);
     // The same new ids in both documents: both count on from the higher of their counters. Both
     // change, or neither.
     let next = it.doc.peek_next_id().max(st.doc.peek_next_id());
-    let (mut base, mut preview) = (it.doc.clone(), st.doc.clone());
-    for doc in [&mut base, &mut preview] {
-        Arc::make_mut(doc).reserve_ids(next);
-    }
+    let mut base = it.doc.clone();
+    Arc::make_mut(&mut base).reserve_ids(next);
     let ids = apply(Arc::make_mut(&mut base), ops)?;
-    if apply(Arc::make_mut(&mut preview), ops)? != ids {
-        return Err(bad(CMD, "the interaction's preview gave the new objects other ids"));
-    }
     // Both settle as an edit does: what follows art follows the patch.
     let (selection, mut inline) = (&st.selection, st.inline_resolved.clone());
     crate::session::settle(&mut base, &it.doc, selection, selection, st.global_edit.as_ref(), &mut inline)?;
-    crate::session::settle(&mut preview, &st.doc, selection, selection, st.global_edit.as_ref(), &mut inline)?;
+    let preview = if shared {
+        base.clone()
+    } else {
+        let mut preview = st.doc.clone();
+        Arc::make_mut(&mut preview).reserve_ids(next);
+        if apply(Arc::make_mut(&mut preview), ops)? != ids {
+            return Err(bad(CMD, "the interaction's preview gave the new objects other ids"));
+        }
+        crate::session::settle(&mut preview, &st.doc, selection, selection, st.global_edit.as_ref(), &mut inline)?;
+        preview
+    };
     it.doc = base;
     st.doc = preview;
+    st.selection.prune(&st.doc);
     st.inline_resolved = inline;
     st.revision += 1;
     Ok((ids, skipped))
@@ -345,20 +371,50 @@ fn leave_out(ops: &mut Ops, touched: &Touched, doc: &Document) -> Skipped {
     let symbols = ops.symbols.extract_if(.., |(name, _)| touched.symbols.contains(name)).map(|(name, _)| name).collect();
     // A remove, and a replace with children, also write over all the object holds.
     let stale = |id: &NodeId, whole: bool| touched.nodes.contains(id) || whole && doc.node(*id).is_some_and(|node| touched.holds(node));
-    let mut objects: Vec<u64> = ops.remove.extract_if(.., |id| stale(id, true)).map(|id| id.0).collect();
+    let kept: Vec<NodeId> = ops.remove.extract_if(.., |id| stale(id, true)).collect();
+    let mut objects: Vec<u64> = kept.iter().map(|id| id.0).collect();
     objects.extend(ops.replaces.extract_if(.., |(node, keep)| stale(&node.id, !*keep)).map(|(node, _)| node.id.0));
-    // A parent whose children the interaction changed keeps them; the new objects the patch
-    // placed there go on top instead.
-    let touches = |parent: &Parent| match parent {
-        Parent::Layers => touched.lists.contains(&None),
-        Parent::Old(id) => touched.lists.contains(&Some(*id)),
-        Parent::New(_) => false,
+    // A parent whose children the interaction changed keeps them, and so does one that keeps an
+    // object the patch would have removed; the new objects the patch placed there go on top
+    // instead.
+    let kept_in: HashSet<Option<NodeId>> = kept.iter().filter(|id| doc.node(**id).is_some()).map(|id| doc.parent_of(*id)).collect();
+    let touches = |parent: &Parent| {
+        let list = match parent {
+            Parent::Layers => None,
+            Parent::Old(id) => Some(*id),
+            Parent::New(_) => return false,
+        };
+        touched.lists.contains(&list) || kept_in.contains(&list)
     };
-    let unordered: Vec<(Parent, Vec<Slot>)> = ops.orders.extract_if(.., |(parent, _)| touches(parent)).collect();
+    let mut unordered: Vec<(Parent, Vec<Slot>)> = ops.orders.extract_if(.., |(parent, _)| touches(parent)).collect();
+    // An order left out moves nothing in, so the lists the objects it listed would have left keep
+    // them too, the new ones' included:
+    let mut done = 0;
+    while done < unordered.len() {
+        let from: HashSet<Option<NodeId>> = unordered[done..]
+            .iter()
+            .flat_map(|(_, slots)| slots)
+            .filter_map(|slot| match slot {
+                Slot::Old(id) => doc.node(*id).map(|_| doc.parent_of(*id)),
+                Slot::New(k) => match ops.inserts.get(*k)?.0 {
+                    Parent::Layers => Some(None),
+                    Parent::Old(id) => Some(Some(id)),
+                    Parent::New(_) => None,
+                },
+            })
+            .collect();
+        done = unordered.len();
+        unordered.extend(ops.orders.extract_if(.., |(parent, _)| match parent {
+            Parent::Layers => from.contains(&None),
+            Parent::Old(id) => from.contains(&Some(*id)),
+            Parent::New(_) => false,
+        }));
+    }
     objects.extend(unordered.iter().filter_map(|(parent, _)| match parent {
         Parent::Old(id) => Some(id.0),
         _ => None,
     }));
+    let layers = unordered.iter().any(|(parent, _)| *parent == Parent::Layers);
     for slot in unordered.iter().flat_map(|(_, slots)| slots) {
         if let Slot::New(k) = slot
             && let Some(insert) = ops.inserts.get_mut(*k)
@@ -366,7 +422,7 @@ fn leave_out(ops: &mut Ops, touched: &Touched, doc: &Document) -> Skipped {
             insert.1 = None;
         }
     }
-    Skipped { objects, patterns, symbols }
+    Skipped { objects, layers, patterns, symbols }
 }
 
 /// What changed between two versions of a document, as `document.patch`'s `keep` takes it: for a
@@ -410,16 +466,19 @@ impl Touched {
     fn changes(&mut self, before: &Document, now: &Document) {
         let mut left = vec![];
         self.children(None, &before.layers, &now.layers, &mut left);
-        // What left a list moved, and counts where it went, or is gone, with all it held:
-        for node in left {
-            node.walk(&mut |n| {
-                if now.node(n.id).is_none() {
-                    self.nodes.insert(n.id);
-                    if n.children().is_some() {
-                        self.lists.insert(Some(n.id));
+        // What left a list moved, and counts where it went, compared with what it is there, or is
+        // gone, and what it held is looked at the same way:
+        while let Some(old) = left.pop() {
+            match now.node(old.id) {
+                Some(moved) => self.node(old, moved, &mut left),
+                None => {
+                    self.nodes.insert(old.id);
+                    if let Some(children) = old.children() {
+                        self.lists.insert(Some(old.id));
+                        left.extend(children);
                     }
                 }
-            });
+            }
         }
         self.patterns.extend(now.changed_patterns(before));
         self.symbols.extend(now.changed_symbols(before));
@@ -434,24 +493,38 @@ impl Touched {
         let mut by_id: HashMap<NodeId, &Arc<Node>> = before.iter().map(|n| (n.id, n)).collect();
         for node in now {
             match by_id.remove(&node.id) {
-                Some(old) if Arc::ptr_eq(old, node) => {}
-                Some(old) => match (old.children(), node.children()) {
-                    (Some(a), Some(b)) => {
-                        if without_children(old) != without_children(node) {
-                            self.nodes.insert(node.id);
-                        }
-                        self.children(Some(node.id), a, b, left);
-                    }
-                    _ => {
-                        self.nodes.insert(node.id);
-                    }
-                },
+                Some(old) => self.node(old, node, left),
                 None => {
                     self.nodes.insert(node.id);
                 }
             }
         }
         left.extend(by_id.into_values());
+    }
+
+    /// Adds what changed from `old` to `node`, the same object, and collects in `left` what left
+    /// its children.
+    fn node<'a>(&mut self, old: &'a Arc<Node>, node: &Node, left: &mut Vec<&'a Arc<Node>>) {
+        if std::ptr::eq(&**old, node) {
+            return;
+        }
+        match (old.children(), node.children()) {
+            (Some(a), Some(b)) => {
+                if without_children(old) != without_children(node) {
+                    self.nodes.insert(node.id);
+                }
+                self.children(Some(node.id), a, b, left);
+            }
+            // A container that is one no more lost what it held:
+            (Some(children), None) => {
+                self.nodes.insert(node.id);
+                self.lists.insert(Some(node.id));
+                left.extend(children);
+            }
+            _ => {
+                self.nodes.insert(node.id);
+            }
+        }
     }
 
     /// Whether `node`, or anything it holds, changed.
@@ -510,7 +583,9 @@ fn name(entry: &Value, key: &str) -> Result<String> {
 /// `[x, y, width, height]` as a rectangle, its numbers finite and its size above 0.
 fn rect(v: &Value) -> Option<Rect> {
     let [x, y, w, h] = v.as_array()?.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()?.try_into().ok()?;
-    ([x, y, w, h].iter().all(|n| n.is_finite()) && w > 0.0 && h > 0.0).then(|| Rect::new(x, y, x + w, y + h))
+    // The far edges as they add up, which can round to the near ones:
+    let (x1, y1) = (x + w, y + h);
+    ([x, y, x1, y1].iter().all(|n| n.is_finite()) && x1 > x && y1 > y).then(|| Rect::new(x, y, x1, y1))
 }
 
 fn parse_node(json: Value, key: &str) -> Result<Node> {
@@ -601,6 +676,8 @@ fn gather(doc: &mut Document, parent: Option<NodeId>, slots: &[NodeId]) -> Resul
     let here: HashSet<NodeId> = doc.children(parent).ok_or_else(|| bad(CMD, "order: the parent holds no objects"))?.iter().map(|c| c.id).collect();
     for id in slots {
         if !here.contains(id) {
+            let node = doc.node(*id).ok_or_else(|| bad(CMD, format!("order: no object {id}")))?;
+            check_place(doc, parent, node)?;
             doc.move_node(*id, parent, usize::MAX).map_err(|e| bad(CMD, format!("order: {e}")))?;
         }
     }

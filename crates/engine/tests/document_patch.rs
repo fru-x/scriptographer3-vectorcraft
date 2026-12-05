@@ -94,6 +94,15 @@ fn order_moves_objects_from_other_parents() {
     assert_eq!(children(&s, layer), [group]);
 }
 
+/// As with insert and replace, only layers go in the layer list.
+#[test]
+fn order_moves_only_layers_into_the_layer_list() {
+    let (mut s, layer, [a, ..]) = three_rectangles();
+    let before = document(&mut s);
+    assert!(s.execute("document.patch", &json!({"order": [{"parent": null, "children": [layer, a]}]})).is_err());
+    assert_eq!(document(&mut s), before);
+}
+
 #[test]
 fn a_failing_patch_changes_nothing() {
     let (mut s, layer, [a, b, c]) = three_rectangles();
@@ -115,6 +124,56 @@ fn a_failing_patch_changes_nothing() {
         assert!(s.execute("document.patch", &params).is_err(), "{params}");
         assert_eq!(document(&mut s), before, "{params}");
     }
+}
+
+/// The objects a patch writes stay on the canvas, selected or not, as an edit's do: a file keeps
+/// nothing beyond it.
+#[test]
+fn written_objects_stay_on_the_canvas() {
+    let (mut s, layer, [a, ..]) = three_rectangles();
+    s.execute("select.none", &json!({})).unwrap();
+    let before = document(&mut s);
+    let mut far = node(&mut s, a);
+    for anchor in far["kind"]["path"]["subpaths"][0]["anchors"].as_array_mut().unwrap() {
+        anchor["p"][0] = json!(anchor["p"][0].as_f64().unwrap() + 1e7);
+    }
+    for params in [json!({"replace": [far]}), json!({"insert": [{"parent": layer, "node": far}]})] {
+        assert!(s.execute("document.patch", &params).is_err(), "{params}");
+        assert_eq!(document(&mut s), before, "{params}");
+    }
+}
+
+/// A clipping group's bounds are its clip's, so what it holds is checked too: a child beyond the
+/// canvas would be dropped when the document is opened again.
+#[test]
+fn what_written_objects_hold_stays_on_the_canvas() {
+    let (mut s, layer, [a, b, _]) = three_rectangles();
+    s.execute("select.set", &json!({"ids": [a, b]})).unwrap();
+    s.execute("object.clippingMask.make", &json!({})).unwrap();
+    let group = s.active().unwrap().doc.parent_of(NodeId(a)).unwrap().0;
+    s.execute("select.none", &json!({})).unwrap();
+    let before = document(&mut s);
+    let mut far = node(&mut s, group);
+    let child = far["kind"]["children"].as_array_mut().unwrap().iter_mut().find(|c| c["id"] == json!(a)).unwrap();
+    for anchor in child["kind"]["path"]["subpaths"][0]["anchors"].as_array_mut().unwrap() {
+        anchor["p"][0] = json!(anchor["p"][0].as_f64().unwrap() + 1e7);
+    }
+    for params in [json!({"replace": [far]}), json!({"insert": [{"parent": layer, "node": far}]})] {
+        assert!(s.execute("document.patch", &params).is_err(), "{params}");
+        assert_eq!(document(&mut s), before, "{params}");
+    }
+}
+
+/// Extending a step is an edit: what was undone before it can't be redone over the patch.
+#[test]
+fn extend_drops_what_was_undone() {
+    let (mut s, _, [a, ..]) = three_rectangles();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let mut renamed = node(&mut s, a);
+    renamed["name"] = json!("script");
+    s.execute("document.patch", &json!({"replace": [renamed], "extend": true})).unwrap();
+    let _ = s.execute("edit.redo", &json!({}));
+    assert_eq!(node(&mut s, a)["name"], "script", "a redo doesn't throw the patch away");
 }
 
 #[test]
@@ -165,6 +224,17 @@ fn a_patch_during_an_interaction_applies_beneath_it() {
     assert_eq!((x0(&s, a), x0(&s, b)), (10.0, 150.0), "undoing the drag keeps the script's changes");
 }
 
+/// An object a patch beneath a drag removes is no longer selected, as after any edit.
+#[test]
+fn a_patch_beneath_a_drag_deselects_what_it_removes() {
+    let (mut s, _, [a, b, _]) = three_rectangles();
+    s.execute("select.set", &json!({"ids": [a, b]})).unwrap();
+    s.begin_interaction("Opacity").unwrap();
+    s.preview("object.setProps", &json!({"ids": [a], "opacity": 50})).unwrap();
+    s.execute("document.patch", &json!({"remove": [b]})).unwrap();
+    assert_eq!(s.active().unwrap().selection.objects, [NodeId(a)]);
+}
+
 /// A patch during a drag of the Selection tool (a script's frame as the user drags) applies beneath
 /// the drag too: an object the script read as the drag had moved it, and wrote back, isn't moved by
 /// the drag again.
@@ -192,6 +262,29 @@ fn a_patch_during_a_tool_drag_applies_beneath_it() {
     pointer(&mut s, PointerKind::Drag, 45.0);
     pointer(&mut s, PointerKind::Up, 45.0);
     assert_eq!(x0(&s, a), 10.0 + (dragged - 10.0) * 2.0, "the drag goes on from where it was");
+}
+
+/// With Real-time Drawing off, a drag's move waits for the release: a patch beneath the drag
+/// leaves it waiting, and the release still moves.
+#[test]
+fn a_patch_beneath_a_held_back_drag_keeps_the_drag() {
+    use vectorcraft_engine::ViewInfo;
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+    let (mut s, _, [a, b, _]) = three_rectangles();
+    s.execute("prefs.set", &json!({"key": "realTimeDrawing", "value": false})).unwrap();
+    s.select_tool("selection", ViewInfo::default()).unwrap();
+    s.execute("select.set", &json!({"ids": [a]})).unwrap();
+    let x0 = |s: &Session, id: u64| s.active().unwrap().doc.node(NodeId(id)).unwrap().geometric_bounds().unwrap().x0;
+    let pointer = |s: &mut Session, kind, x| s.pointer(&PointerEvent::new(kind, x, 25.0), ViewInfo::default()).unwrap();
+    pointer(&mut s, PointerKind::Down, 25.0);
+    pointer(&mut s, PointerKind::Drag, 35.0);
+    assert_eq!(x0(&s, a), 10.0, "the move waits");
+    let mut renamed = node(&mut s, b);
+    renamed["name"] = json!("script");
+    s.execute("document.patch", &json!({"replace": [renamed]})).unwrap();
+    pointer(&mut s, PointerKind::Up, 35.0);
+    assert!(x0(&s, a) > 10.0, "the release moves a");
+    assert_eq!(node(&mut s, b)["name"], "script");
 }
 
 /// Export assets let go of art a patch during a drag removes, as they do after an edit.
@@ -225,6 +318,128 @@ fn keep_leaves_out_what_changed_since_the_callers_copy() {
     assert_eq!(node(&mut s, b)["name"], "script", "the rest applies");
     assert_ne!(node(&mut s, a)["name"], "script", "the newer move stays");
     assert_eq!(children(&s, layer).len(), 3);
+}
+
+/// An object the patch would remove that changed since the caller's copy stays, and so does the
+/// order of its parent, which would otherwise leave it out.
+#[test]
+fn keep_leaves_out_the_order_of_a_parent_that_keeps_a_removed_object() {
+    let (mut s, layer, [a, b, c]) = three_rectangles();
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("object.move", &json!({"ids": [b], "dx": 100, "dy": 0})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let params = json!({"remove": [b], "order": [{"parent": layer, "children": [c, a]}], "replace": [renamed(&copy, a)], "keep": keep});
+    let result = s.execute("document.patch", &params).unwrap();
+    assert_eq!(result["skipped"], json!([b, layer]));
+    assert_eq!(children(&s, layer), [a, b, c]);
+    assert_eq!(node(&mut s, a)["name"], "script", "the rest applies");
+}
+
+/// An order left out moves nothing in, so the parents the objects it listed are in keep their
+/// order too, instead of failing on the objects that stay.
+#[test]
+fn keep_leaves_out_the_order_an_object_would_have_left() {
+    let (mut s, [a, b, c], group) = grouped();
+    let layer = s.active().unwrap().doc.layers[0].id.0;
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("select.set", &json!({"ids": [c]})).unwrap();
+    s.execute("object.arrange.sendToBack", &json!({})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    // b moves from the group to the layer, whose order changed meanwhile:
+    let params = json!({
+        "order": [{"parent": group, "children": [a]}, {"parent": layer, "children": [group, b, c]}],
+        "replace": [renamed(&copy, a)],
+        "keep": keep,
+    });
+    let result = s.execute("document.patch", &params).unwrap();
+    assert_eq!(result["skipped"], json!([layer, group]));
+    assert_eq!(children(&s, group), [a, b]);
+    assert_eq!(children(&s, layer), [c, group], "the newer order stays");
+    assert_eq!(node(&mut s, a)["name"], "script", "the rest applies");
+}
+
+/// A new object an order left out would have moved stays where it went in, so the order of that
+/// parent is left out too.
+#[test]
+fn keep_leaves_out_the_order_a_new_object_would_have_left() {
+    let (mut s, [a, b, c], group) = grouped();
+    let layer = s.active().unwrap().doc.layers[0].id.0;
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("select.set", &json!({"ids": [a]})).unwrap();
+    s.execute("object.arrange.bringToFront", &json!({})).unwrap();
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    // A copy of c goes into the layer, and from there into the group, whose order changed
+    // meanwhile:
+    let copy_of_c = serde_json::to_value(copy.node(NodeId(c)).unwrap()).unwrap();
+    let params = json!({
+        "insert": [{"parent": layer, "node": copy_of_c}],
+        "order": [{"parent": group, "children": [a, b, {"new": 0}]}, {"parent": layer, "children": [group, c]}],
+        "replace": [renamed(&copy, c)],
+        "keep": keep,
+    });
+    let result = s.execute("document.patch", &params).unwrap();
+    let new = result["ids"][0].as_u64().unwrap();
+    assert_eq!(result["skipped"], json!([group, layer]));
+    assert_eq!(children(&s, group), [b, a], "the newer order stays");
+    assert_eq!(children(&s, layer), [group, c, new], "the new object stays on top of the layer");
+    assert_eq!(node(&mut s, c)["name"], "script", "the rest applies");
+}
+
+/// A layer order left out is reported apart from the objects, as the layer list has no id.
+#[test]
+fn keep_reports_a_layer_order_left_out() {
+    let (mut s, first, [a, ..]) = three_rectangles();
+    s.execute("layer.new", &json!({})).unwrap();
+    let layers = |s: &Session| s.active().unwrap().doc.layers.iter().map(|l| l.id.0).collect::<Vec<_>>();
+    let second = layers(&s).into_iter().find(|l| *l != first).unwrap();
+    let copy = s.active().unwrap().doc.clone();
+    s.execute("layer.new", &json!({})).unwrap();
+    let now = layers(&s);
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let params = json!({"order": [{"parent": null, "children": [second, first]}], "replace": [renamed(&copy, a)], "keep": keep});
+    let result = s.execute("document.patch", &params).unwrap();
+    assert_eq!(result["skipped"], json!([]));
+    assert_eq!(result["skippedLayers"], true);
+    assert_eq!(layers(&s), now, "the newer layer stays");
+    assert_eq!(node(&mut s, a)["name"], "script", "the rest applies");
+}
+
+/// A container made a path since the caller's copy holds nothing more: what it held counts as
+/// deleted.
+#[test]
+fn keep_leaves_out_what_a_container_held_before_it_became_a_path() {
+    let (mut s, [a, _, c], group) = grouped();
+    let copy = s.active().unwrap().doc.clone();
+    let mut path = node(&mut s, c);
+    path["id"] = json!(group);
+    s.execute("document.patch", &json!({"replace": [path]})).unwrap();
+    assert!(s.active().unwrap().doc.node(NodeId(group)).unwrap().children().is_none(), "a path now");
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let result = s.execute("document.patch", &json!({"replace": [renamed(&copy, a), renamed(&copy, c)], "keep": keep})).unwrap();
+    assert_eq!(result["skipped"], json!([a]));
+    assert_eq!(node(&mut s, c)["name"], "script", "the rest applies");
+}
+
+/// An object that moved to another parent since the caller's copy counts as changed with what
+/// changed inside it.
+#[test]
+fn keep_follows_objects_into_their_new_parent() {
+    let (mut s, [a, ..], group) = grouped();
+    let copy = s.active().unwrap().doc.clone();
+    // A new layer takes the group, and a moves inside it:
+    let mut layer = node(&mut s, copy.layers[0].id.0);
+    layer["kind"]["children"] = json!([]);
+    let mut moved = node(&mut s, a);
+    for anchor in moved["kind"]["path"]["subpaths"][0]["anchors"].as_array_mut().unwrap() {
+        anchor["p"][0] = json!(anchor["p"][0].as_f64().unwrap() + 100.0);
+    }
+    let params = json!({"insert": [{"parent": null, "node": layer}], "replace": [moved], "order": [{"parent": {"new": 0}, "children": [group]}]});
+    s.execute("document.patch", &params).unwrap();
+    let moved = node(&mut s, a);
+    let keep = vectorcraft_engine::cmd::patch::changes_between(&copy, &s.active().unwrap().doc);
+    let result = s.execute("document.patch", &json!({"replace": [renamed(&copy, a)], "keep": keep})).unwrap();
+    assert_eq!(result["skipped"], json!([a]));
+    assert_eq!(node(&mut s, a), moved, "the newer move stays");
 }
 
 /// Rectangles a and b grouped, c beside the group, and the group.
@@ -316,6 +531,19 @@ fn a_container_sent_whole_holds_only_what_it_held() {
     let mut whole = node(&mut s, group);
     whole["kind"]["children"].as_array_mut().unwrap().reverse();
     s.execute("document.patch", &json!({"replace": [whole]})).unwrap();
+}
+
+/// A container sent with its children keeps the objects the same patch inserts into it.
+#[test]
+fn a_container_sent_whole_keeps_what_the_patch_inserts() {
+    let (mut s, [a, b, c], group) = grouped();
+    let mut whole = node(&mut s, group);
+    whole["name"] = json!("Pair");
+    let copy = node(&mut s, c);
+    let result = s.execute("document.patch", &json!({"insert": [{"parent": group, "node": copy}], "replace": [whole]})).unwrap();
+    let new = result["ids"][0].as_u64().unwrap();
+    assert_eq!(children(&s, group), [a, b, new]);
+    assert_eq!(node(&mut s, group)["name"], "Pair");
 }
 
 /// A new group gets its new and its existing children in one patch: an insert or an order list
@@ -484,6 +712,18 @@ fn patterns_take_their_options() {
     assert!(def.overlap.right_in_front && !def.overlap.bottom_in_front);
     assert_eq!(tile(&s, "Tiles"), [8.0, 9.0, 34.0, 32.0], "the art's bounds and the spacing");
     assert!(s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "tileType": "brick"}]})).is_err());
+    // Too small to add up to its edges:
+    assert!(s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "tile": [1e16, 0, 1, 10]}]})).is_err());
+}
+
+/// An overlap given with one side keeps the other.
+#[test]
+fn patterns_keep_the_overlap_side_not_given() {
+    let (mut s, _) = tiles();
+    s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "overlap": {"rightInFront": true, "bottomInFront": true}}]})).unwrap();
+    s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "overlap": {"rightInFront": false}}]})).unwrap();
+    let overlap = s.active().unwrap().doc.pattern("Tiles").unwrap().overlap;
+    assert!(!overlap.right_in_front && overlap.bottom_in_front);
 }
 
 /// A tile given is the caller's own, so Size Tile to Art turns off; art alone refits the tile.
@@ -533,6 +773,18 @@ fn a_pattern_being_edited_is_refused() {
 
 /// Unlike Redefine Symbol, the art goes in as it is, in the symbol's space, and the instances
 /// keep their transforms.
+/// A symbol being edited keeps its art on the editing layer, which would write it back over the
+/// patch: the patch is refused, as for a pattern.
+#[test]
+fn a_symbol_being_edited_is_refused() {
+    let (mut s, _, [a, b, _]) = three_rectangles();
+    s.execute("symbol.new", &json!({"name": "Box", "ids": [a]})).unwrap();
+    s.execute("symbol.edit", &json!({"name": "Box"})).unwrap();
+    let art = node(&mut s, b);
+    let error = s.execute("document.patch", &json!({"symbols": [{"name": "Box", "art": art}]})).unwrap_err();
+    assert!(error.to_string().contains("being edited"), "{error}");
+}
+
 #[test]
 fn symbols_take_art_as_it_is() {
     let (mut s, _, [a, b, _]) = three_rectangles();

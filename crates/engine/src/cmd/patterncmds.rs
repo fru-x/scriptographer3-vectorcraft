@@ -295,10 +295,18 @@ pub(crate) fn add_pattern(d: &mut Document, def: PatternDef) {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PatternOptions {
     tile_type: Option<TileType>,
-    overlap: Option<Overlap>,
+    overlap: Option<OverlapOptions>,
     h_spacing: Option<f64>,
     v_spacing: Option<f64>,
     size_tile_to_art: Option<bool>,
+}
+
+/// The sides of an overlap a caller gives: each one not given stays as it is.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlapOptions {
+    right_in_front: Option<bool>,
+    bottom_in_front: Option<bool>,
 }
 
 /// Pattern `name` with `art`, `tile` and `options`, for callers that keep their own copy of the
@@ -321,7 +329,10 @@ pub(crate) fn set_pattern(
     let art: Option<Vec<Arc<Node>>> = art.map(|art| art.iter().map(|n| Arc::new(d.reid(n))).collect());
     let set = |def: &mut PatternDef| {
         def.tile_type = options.tile_type.unwrap_or(def.tile_type);
-        def.overlap = options.overlap.unwrap_or(def.overlap);
+        if let Some(overlap) = &options.overlap {
+            def.overlap.right_in_front = overlap.right_in_front.unwrap_or(def.overlap.right_in_front);
+            def.overlap.bottom_in_front = overlap.bottom_in_front.unwrap_or(def.overlap.bottom_in_front);
+        }
         def.h_spacing = options.h_spacing.unwrap_or(def.h_spacing);
         def.v_spacing = options.v_spacing.unwrap_or(def.v_spacing);
         def.size_tile_to_art = options.size_tile_to_art.unwrap_or(def.size_tile_to_art);
