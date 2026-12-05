@@ -63,12 +63,14 @@ pub struct Columns {
     pub matrices: Vec<(usize, [f64; 6])>,
     /// For `project.invalidate()`: the keys of the definitions that changed.
     pub definitions: Vec<String>,
+    /// For `project.invalidate()`: the layer list changed.
+    pub layers: bool,
 }
 
 impl Columns {
     /// Is there nothing to invalidate?
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.definitions.is_empty()
+        self.keys.is_empty() && self.definitions.is_empty() && !self.layers
     }
 
     /// Adds the record of `node`, its symbol instances measured by `symbols`.
@@ -165,6 +167,7 @@ impl Columns {
         let symbols = new.symbol_boxes();
         let mut walk = Walk { columns: &mut columns, selection: new_selection, symbols: &symbols };
         walk.children(&old.layers, &new.layers);
+        columns.layers = !old.layers.iter().map(|l| l.id).eq(new.layers.iter().map(|l| l.id));
         let mut pushed: HashSet<NodeId> = columns.keys.iter().map(|key| NodeId(*key as u64)).collect();
         // Definitions that changed, and the instances of changed symbols with what holds them,
         // whose boxes change with their art:

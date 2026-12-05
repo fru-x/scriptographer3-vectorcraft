@@ -648,6 +648,7 @@ fn columns_object<H: Clone>(call: &mut dyn Call<H>, columns: &Columns) -> Result
     ] {
         call.set(&result, key, &Value::Js(value))?;
     }
+    call.set(&result, "layers", &Value::Bool(columns.layers))?;
     Ok(result)
 }
 
