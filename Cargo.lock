@@ -7679,7 +7679,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scriptographer-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lehni/scriptographer-core?rev=764fc41c6c3bcd345d54d800327752cef3be701c#764fc41c6c3bcd345d54d800327752cef3be701c"
+source = "git+https://github.com/lehni/scriptographer-core?rev=d7bef9a16fbe184812b8be80ddd8d3d061213ba2#d7bef9a16fbe184812b8be80ddd8d3d061213ba2"
 dependencies = [
  "boa_engine",
  "brotli 8.0.4",
