@@ -845,6 +845,9 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
         app.scripts.focused = focused;
         if focused {
             app.scripts.tree = None;
+            // The folders are listed again: an `__init__` that failed and has since been deleted
+            // no longer marks its folder.
+            app.scripts.failed_inits.retain(|path, _| path.is_file());
         }
         notify(app, if focused { "onAppActivate" } else { "onAppDeactivate" });
     }

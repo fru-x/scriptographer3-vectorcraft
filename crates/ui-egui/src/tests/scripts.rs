@@ -1126,6 +1126,30 @@ fn a_failing_init_script_marks_its_folder_and_a_successful_one_clears_it() {
     assert!(!failed.contains_key(&bad), "a successful rerun clears the mark: {failed:?}");
 }
 
+/// A failing `__init__` that is gone no longer marks its folder once the folders are listed again,
+/// as they are when the app comes to the front.
+#[test]
+fn deleting_a_failing_init_script_clears_its_folders_mark() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-error-deleted");
+    std::fs::create_dir(folder.0.join("Bad")).unwrap();
+    let bad = folder.0.join("Bad").join("__init__.js");
+    std::fs::write(&bad, "throw new Error('boom')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    let ctx = egui::Context::default();
+    let focus = |app: &mut VectorcraftApp, focused| {
+        let mut out = ctx.run_ui(egui::RawInput { focused, ..Default::default() }, |ui| crate::scripts::frame(app, ui.ctx(), 0.0));
+        out.textures_delta.clear();
+    };
+    focus(&mut app, true);
+    assert!(app.scripts.failed_inits().contains_key(&bad), "the failing init is marked");
+
+    std::fs::remove_file(&bad).unwrap();
+    focus(&mut app, false);
+    focus(&mut app, true);
+    assert!(app.scripts.failed_inits().is_empty(), "a deleted init leaves no mark");
+}
+
 /// A folder the panel hides, with a `.` or a `__`, holds no init scripts: nothing runs from what
 /// the panel can't show.
 #[test]
