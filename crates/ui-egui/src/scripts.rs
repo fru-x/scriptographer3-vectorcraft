@@ -76,6 +76,8 @@ pub struct Scripts {
     /// listing the folders again, as the app does when it comes to the front, reads only the
     /// scripts that changed.
     tools: ToolCache,
+    /// The tool scan running on another thread: the marks it read, once it sends them.
+    scan: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, CachedTool)>>>,
     /// A script or folder just created, for the panel to select.
     created: Option<PathBuf>,
     /// Whether the app had the focus at the last frame.
@@ -367,20 +369,24 @@ impl Scripts {
     }
 
     /// The scripts in the shown `folders`, each one a root under its name, listed again when
-    /// `reload` or when the folders changed.
-    pub fn tree(&mut self, folders: &[ScriptFolder], reload: bool) -> &[Entry] {
+    /// `reload` or when the folders changed. A script whose tool mark is not cached yet shows
+    /// as a plain script and is read and parsed on another thread (`start_tool_scan`); the
+    /// listing that takes that read in shows its mark.
+    pub fn tree(&mut self, folders: &[ScriptFolder], reload: bool, ctx: Option<&egui::Context>) -> &[Entry] {
         if reload || self.tree.as_ref().is_none_or(|(listed, _)| listed != folders) {
             let mut count = 0;
+            let mut pending = Vec::new();
             let roots = folders
                 .iter()
                 .filter(|f| f.visible && Path::new(&f.path).is_dir())
                 .map(|f| {
                     let path = PathBuf::from(&f.path);
-                    let children = list(&path, 1, &mut count, &mut self.tools);
+                    let children = list(&path, 1, &mut count, &self.tools, &mut pending);
                     Entry { name: f.name.clone(), kind: EntryKind::Folder(children), path }
                 })
                 .collect();
             self.tree = Some((folders.to_vec(), roots));
+            self.start_tool_scan(pending, ctx);
         }
         self.tree.as_ref().map_or(&[], |(_, entries)| entries)
     }
@@ -396,6 +402,80 @@ impl Scripts {
     #[cfg(test)]
     pub(crate) fn tool_reads(&self) -> usize {
         self.tools.reads
+    }
+
+    /// Takes in the tool scan that ended, if it has: its marks are cached and the tree is
+    /// dropped, so the next listing shows them without reading again.
+    fn poll_scan(&mut self) {
+        let done = self.scan.as_ref().map(|scan| scan.try_recv());
+        match done {
+            Some(Ok(found)) => {
+                self.scan = None;
+                self.tools.merge(found);
+                self.tree = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.scan = None;
+                self.tree = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads and parses `pending` on another thread and hands the marks back over a channel
+    /// (`poll_scan` takes them in). One scan at a time: a listing made while one runs drops
+    /// its own pending scripts, and the listing after it takes them in asks again. On the
+    /// web there is no thread to ask: pending scripts are read here, as before. `ctx`, where
+    /// the caller has one, is asked to draw when the read ends.
+    fn start_tool_scan(&mut self, pending: Vec<PathBuf>, ctx: Option<&egui::Context>) {
+        if pending.is_empty() || self.scan.is_some() {
+            return;
+        }
+        let _ = ctx;
+        #[cfg(target_arch = "wasm32")]
+        {
+            for path in &pending {
+                self.tools.tool(path);
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sync = pending.clone();
+            let paint = ctx.cloned();
+            let spawned = std::thread::Builder::new().name("vectorcraft-tool-scan".into()).spawn(move || {
+                let found = vectorcraft_engine::file_access::unconfined(|| {
+                    vectorcraft_engine::guard::catch_panic(|| pending.iter().filter_map(|path| ToolCache::scan_one(path)).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                });
+                if tx.send(found).is_ok()
+                    && let Some(ctx) = paint
+                {
+                    ctx.request_repaint();
+                }
+            });
+            match spawned {
+                Ok(_) => self.scan = Some(rx),
+                Err(_) => {
+                    for path in &sync {
+                        self.tools.tool(path);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits for the tool scan under way and takes it in, so a test sees the marks the
+    /// listing after it shows.
+    #[cfg(test)]
+    pub(crate) fn wait_tool_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            if let Ok(found) = scan.recv() {
+                self.tools.merge(found);
+            }
+            self.tree = None;
+        }
     }
 
     /// The script or folder just created, once.
@@ -440,15 +520,18 @@ struct ToolCache {
 }
 
 impl ToolCache {
+    /// The cached mark of the script at `path`, when it is still the file that was read.
+    fn cached(&self, path: &Path) -> Option<bool> {
+        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())))?;
+        self.tools.get(path).filter(|c| c.stamp == stamp).map(|c| c.tool)
+    }
     /// Whether the script at `path` is a tool. A file whose details can't be read, as in the web
     /// build, which has no filesystem, is read every time, as it was before.
     fn tool(&mut self, path: &Path) -> bool {
-        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-        if let Some((modified, len)) = stamp
-            && let Some(cached) = self.tools.get(path).filter(|c| c.stamp == (modified, len))
-        {
-            return cached.tool;
+        if let Some(tool) = self.cached(path) {
+            return tool;
         }
+        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
         #[cfg(test)]
         {
             self.reads += 1;
@@ -464,10 +547,34 @@ impl ToolCache {
         }
         tool
     }
+    /// Caches the marks a tool scan read on another thread.
+    fn merge(&mut self, found: Vec<(PathBuf, CachedTool)>) {
+        #[cfg(test)]
+        {
+            self.reads += found.len();
+        }
+        for (path, cached) in found {
+            self.tools.insert(path, cached);
+        }
+        // The panel lists at most `MAX_ENTRIES`; a cache well past that only holds scripts from
+        // folders it no longer lists, so it starts over.
+        if self.tools.len() > MAX_ENTRIES * 2 {
+            self.tools.clear();
+        }
+    }
+
+    /// Reads and parses the script at `path` and what was said of it, with the file's details
+    /// it was said for: a script whose details can't be read returns nothing, and a later
+    /// listing asks again.
+    fn scan_one(path: &Path) -> Option<(PathBuf, CachedTool)> {
+        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())))?;
+        let tool = std::fs::read_to_string(path).is_ok_and(|source| is_tool(&source));
+        Some((path.to_path_buf(), CachedTool { stamp, tool }))
+    }
 }
 
 /// The folders and scripts in `folder`, folders first, each sorted by name.
-fn list(folder: &Path, depth: usize, count: &mut usize, tools: &mut ToolCache) -> Vec<Entry> {
+fn list(folder: &Path, depth: usize, count: &mut usize, tools: &ToolCache, pending: &mut Vec<PathBuf>) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -482,10 +589,16 @@ fn list(folder: &Path, depth: usize, count: &mut usize, tools: &mut ToolCache) -
             }
             *count += 1;
             if path.is_dir() {
-                let children = if depth < MAX_DEPTH { list(&path, depth + 1, count, tools) } else { Vec::new() };
+                let children = if depth < MAX_DEPTH { list(&path, depth + 1, count, tools, pending) } else { Vec::new() };
                 Some(Entry { name, path, kind: EntryKind::Folder(children) })
             } else if path.extension().is_some_and(|e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                let tool = tools.tool(&path);
+                let tool = match tools.cached(&path) {
+                    Some(tool) => tool,
+                    None => {
+                        pending.push(path.clone());
+                        false
+                    }
+                };
                 Some(Entry { name, path, kind: EntryKind::Script { tool } })
             } else {
                 None
@@ -834,6 +947,7 @@ fn execute(app: &mut VectorcraftApp, script: &mut Running, wait: Duration) -> Re
 /// Drives the running scripts, once per frame: their queued work, timers and `onFrame` handlers
 /// run, and what they changed goes back to the document.
 pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
+    app.scripts.poll_scan();
     #[cfg(target_arch = "wasm32")]
     for (id, picked) in std::mem::take(&mut *app.scripts.picked.borrow_mut()) {
         if let Some(script) = app.scripts.running.iter_mut().chain(&mut app.scripts.console).find(|s| s.id == id) {
