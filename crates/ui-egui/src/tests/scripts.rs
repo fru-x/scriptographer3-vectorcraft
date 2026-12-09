@@ -1624,6 +1624,30 @@ fn a_script_that_keeps_alerting_can_be_stopped() {
     assert!(!alerts(&mut app));
 }
 
+/// A script that alerts again as soon as its alert closes can be stopped from the alert
+/// itself: its dialog has Stop, as its file dialogs do, because Windows/Linux show no
+/// Stop Running Scripts menu over it (macOS does; see the menu test above).
+#[test]
+fn a_script_that_keeps_alerting_can_be_stopped_from_its_alert() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new("for (;;) Dialog.alert('Again')");
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    let ctx = egui::Context::default();
+    let alerts = |app: &mut VectorcraftApp| {
+        (1..10).any(|frame| {
+            crate::scripts::frame(app, &ctx, f64::from(frame));
+            app.ui.dialog.as_ref().is_some_and(|d| d.kind == crate::dialogs::script::KIND)
+        })
+    };
+    assert!(alerts(&mut app));
+    assert!(crate::dialogs::accepts_field(app.ui.dialog.as_ref().unwrap(), "discard"), "its alert has no Stop button");
+    app.ui.dialog.as_mut().unwrap().fields.insert("discard".into(), json!(true));
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert!(app.ui.dialog.is_none(), "Stop closes the alert");
+    assert!(!alerts(&mut app), "no next alert follows");
+    assert!(!app.scripts.is_running(), "Stop stops the script");
+}
+
 /// A script that prints more than the console keeps leaves its last lines.
 #[test]
 fn a_script_that_floods_the_console_leaves_its_last_lines() {

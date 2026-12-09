@@ -3,7 +3,8 @@
 //! message, labels and options are the script's, shown as they are.
 //!
 //! Fields: `script` (the script's id), `question` (as the script asked it: `type`, `title`,
-//! `message`, `components`) and `values` (a prompt's values by name, as the user edits them).
+//! `message`, `components`) and `values` (a prompt's values by name, as the user edits them);
+//! `discard` (Stop) stops the script.
 //!
 //! On the web, a script's file dialog is first one of the app's ([`FILE_KIND`]): browsers show
 //! their file pickers only in a click, which its Choose… is. On desktop it is, once the user
@@ -41,15 +42,21 @@ pub(super) const SPEC: DialogSpec = DialogSpec {
         false
     },
     confirm: |app, d| {
+        let script = d.fields.get("script").and_then(Value::as_u64).unwrap_or_default();
+        if d.bool("discard") {
+            crate::scripts::stop_script(app, script);
+            app.ui.dialog = None;
+            return Ok(Value::Null);
+        }
         let answer = match d.fields["question"]["type"].as_str() {
             Some("prompt") => d.fields.get("values").cloned().unwrap_or_else(|| json!({})),
             _ => json!(true),
         };
-        let script = d.fields.get("script").and_then(Value::as_u64).unwrap_or_default();
         crate::scripts::answer(app, script, answer);
         app.ui.dialog = None;
         Ok(Value::Null)
     },
+    discard: Some("Stop"),
     max_width: Some(460.0),
     ..DialogSpec::FORM
 };
