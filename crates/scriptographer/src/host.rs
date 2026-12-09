@@ -613,6 +613,7 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
         if let Some(dash) = &stroke.dash {
             props.insert("dashArray".into(), json!(dash.pattern));
             props.insert("dashOffset".into(), json!(dash.offset));
+            props.insert("dashAlignment".into(), json!(if dash.align_corners { "corners" } else { "exact" }));
         }
         if appearance.is_stroke_first() {
             props.insert("paintOrder".into(), json!("stroke"));
