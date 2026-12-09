@@ -12,7 +12,7 @@ use crate::effects;
 use crate::host::{Columns, TYPE_NAMES, definition_json, definition_keys, flags, item_json};
 use crate::text;
 use crate::writeback::{self, Change};
-use crate::{Call, Engine, Error, Runtime, Scope, State, Value, define_accessor, handle, method, object, state, state_mut};
+use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, State, Value, define_accessor, handle, method, object, state, state_mut};
 
 /// The documents a runtime's projects read from, the active one's `uid`, and, once the first
 /// document is bound, the host functions every project's host shares and the size of the views.
@@ -23,14 +23,33 @@ pub(crate) struct Binding<H> {
     size: Option<H>,
 }
 
-/// A document and the project that reads from it: its `uid` (`DocState::uid` in the app), and its
-/// active artboard, `project.activeArtboard`.
+/// A document and the project that reads from it: its `uid` (`DocState::uid` in the app), its
+/// active artboard, `project.activeArtboard`, and its file, once the app gave it
+/// ([`Documents::set_documents`]).
 pub(crate) struct Bound<H> {
     uid: u64,
     pub(crate) project: H,
     pub doc: Arc<Document>,
     selection: Selection,
     artboard: usize,
+    file: Option<DocumentFile>,
+}
+
+/// An open document of the app, as it sends them with each run ([`Documents::set_documents`]).
+pub struct OpenDocument {
+    pub uid: u64,
+    pub doc: Arc<Document>,
+    pub selection: Selection,
+    pub file: DocumentFile,
+}
+
+/// What scripts read of a document's file: `project.name`, `project.file` (its path, once saved)
+/// and `project.modified`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentFile {
+    pub name: String,
+    pub path: Option<String>,
+    pub modified: bool,
 }
 
 impl<H> Default for Binding<H> {
@@ -86,6 +105,11 @@ pub trait Documents<E: Engine> {
     /// `project.artboards` lists the document's artboards and
     /// `project.activeArtboard` is the active one: VectorCraft's, on top of Paper.js.
     fn bind(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error>;
+
+    /// Catches up with the app's open `documents`, in the order it opened them: each has its
+    /// project in `paper.projects`, made the first time, and its file as `project.name`,
+    /// `project.file` and `project.modified`. Which one is active, [`Documents::bind`] says.
+    fn set_documents(&mut self, scope: &Scope<E::Handle>, documents: Vec<OpenDocument>) -> Result<(), Error>;
 
     /// Lets go of the document `uid`, which closed: its project is removed, and its items with it.
     fn unbind(&mut self, uid: u64) -> Result<(), Error>;
@@ -143,6 +167,10 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         let mut runtime = Self::new()?;
         let natives = crate::script_effects::natives(runtime.engine())?;
         runtime.add_natives("effects", natives)?;
+        let natives = document_natives(runtime.engine())?;
+        runtime.add_natives("documents", natives)?;
+        let paper = runtime.paper().clone();
+        runtime.engine().with_call(|call| crate::call_bundle(call, "setupDocuments", &[Value::Js(paper)]).map(|_| ()))?;
         runtime.host().borrow_mut().set_bridge(State::<E::Handle>::default());
         // Canvases find the installed fonts themselves; the others the app's text has loaded
         // (bundled, craft-fonts' and those added, which have no file) they get from it, sharing
@@ -178,6 +206,20 @@ impl<E: Engine> Documents<E> for Runtime<E> {
             }
             Ok(())
         })
+    }
+
+    fn set_documents(&mut self, scope: &Scope<E::Handle>, documents: Vec<OpenDocument>) -> Result<(), Error> {
+        for OpenDocument { uid, doc, selection, file } in documents {
+            if state(&self.host().borrow())?.binding.get(uid).is_some() {
+                update(self, uid, doc, selection)?;
+            } else {
+                add_project(self, scope, uid, doc, selection)?;
+            }
+            if let Some(bound) = state_mut(&mut self.host().borrow_mut())?.binding.get_mut(uid) {
+                bound.file = Some(file);
+            }
+        }
+        Ok(())
     }
 
     fn unbind(&mut self, uid: u64) -> Result<(), Error> {
@@ -427,7 +469,14 @@ fn add_project<E: Engine>(
         let object_class = object(call, &global, "Object")?;
         let host = handle(method(call, &object_class, "create", &[Value::Js(functions.clone())])?, "host")?;
         call.set(&host, "uid", &Value::Number(uid as f64))?;
-        state_mut(&mut binding.borrow_mut())?.binding.documents.push(Bound { uid, project: project.clone(), doc, selection, artboard: 0 });
+        state_mut(&mut binding.borrow_mut())?.binding.documents.push(Bound {
+            uid,
+            project: project.clone(),
+            doc,
+            selection,
+            artboard: 0,
+            file: None,
+        });
         call.set(&project, "host", &Value::Js(host))?;
         define_accessor(call, &global, &project, "artboards", artboards, None)?;
         define_accessor(call, &global, &project, "activeArtboard", active_artboard, None)?;
@@ -579,6 +628,55 @@ fn artboard<H: Clone + 'static>(call: &mut dyn Call<H>, name: String, rect: craf
     let bounds = call.construct(&rectangle, &args)?;
     call.set(&board, "bounds", &bounds)?;
     Ok(board)
+}
+
+/// The natives core's `src/documents.js` talks through. Opening, making, saving, exporting,
+/// showing and closing documents aren't VectorCraft's yet: they throw, saying so.
+fn document_natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E::Handle)>, Error> {
+    let natives: [(&str, HostFunction<E::Handle>); 10] = [
+        ("getName", get_name),
+        ("getPath", get_path),
+        ("isModified", is_modified),
+        ("getExportFormats", not_yet),
+        ("open", not_yet),
+        ("create", not_yet),
+        ("save", not_yet),
+        ("export", not_yet),
+        ("show", not_yet),
+        ("close", not_yet),
+    ];
+    natives.into_iter().map(|(name, f)| Ok((name, engine.function(name, f)?))).collect()
+}
+
+/// `getName(project)`: the document's name, `null` for a project of the script's own.
+fn get_name<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    Ok(document_file(call, args)?.map_or(Value::Null, |file| Value::String(file.name)))
+}
+
+/// `getPath(project)`: the document's file, `null` while it was never saved.
+fn get_path<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    Ok(document_file(call, args)?.and_then(|file| file.path).map_or(Value::Null, Value::String))
+}
+
+/// `isModified(project)`: whether the document has unsaved changes.
+fn is_modified<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    Ok(Value::Bool(document_file(call, args)?.is_some_and(|file| file.modified)))
+}
+
+/// What isn't VectorCraft's yet.
+fn not_yet<H>(_call: &mut dyn Call<H>, _this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
+    Err(Error::Script("VectorCraft's scripts can't open, create, save, export, show or close documents yet".into()))
+}
+
+/// The file of the document whose project is the first argument, as the app last gave it; `None`
+/// for a project of the script's own, which has no host.
+fn document_file<H: Clone + 'static>(call: &mut dyn Call<H>, args: &[Value<H>]) -> Result<Option<DocumentFile>, Error> {
+    let host = project_host(call, args.first().unwrap_or(&Value::Undefined))?;
+    if !matches!(host, Value::Js(_)) {
+        return Ok(None);
+    }
+    let uid = bound_uid(call, &host)?;
+    Ok(state(&call.host()?.borrow())?.binding.get(uid).and_then(|bound| bound.file.clone()))
 }
 
 /// The host of the project `this`.
