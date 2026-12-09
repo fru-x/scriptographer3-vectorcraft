@@ -109,11 +109,8 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                 let mut rows = Vec::new();
                 flatten(entries, 0, &open, &mut rows);
                 for (depth, entry) in rows {
-                    let failed_init: Vec<(PathBuf, String)> = failed_inits
-                        .iter()
-                        .filter(|(p, _)| p.parent() == Some(entry.path.as_path()))
-                        .map(|(p, e)| (p.clone(), e.clone()))
-                        .collect();
+                    let failed_init: Vec<(PathBuf, String)> =
+                        failed_inits.iter().filter(|(p, _)| p.parent() == Some(entry.path.as_path())).map(|(p, e)| (p.clone(), e.clone())).collect();
                     let state = Row {
                         selected: selected.as_deref() == Some(&entry.path),
                         focused,
