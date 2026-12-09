@@ -740,12 +740,18 @@ fn without_comments_and_strings(source: &str) -> String {
     out
 }
 
-/// Whether `code` defines `name`: a whole word followed by `=` or `(`.
+/// Whether `code` defines `name`: a whole word assigned with `=` (not `==` or `=>`), or a
+/// `function name(` declaration. A call, a comparison, and an object or class method of the
+/// same name define no global handler.
 fn defines(code: &str, name: &str) -> bool {
     code.match_indices(name).any(|(i, _)| {
         let before = code[..i].chars().next_back();
         let after = code[i + name.len()..].trim_start();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') && (after.starts_with('=') || after.starts_with('('))
+        let word_before =
+            code[..i].trim_end().trim_end_matches('*').trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+            && ((after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+                || (after.starts_with('(') && word_before == Some("function")))
     })
 }
 
