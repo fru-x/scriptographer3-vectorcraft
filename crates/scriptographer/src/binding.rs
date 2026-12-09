@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
-use vectorcraft_doc::{AnchorRef, Document, Node, NodeId, NodeKind, Selection};
+use vectorcraft_doc::{AnchorRef, Artboard, Document, Node, NodeId, NodeKind, Selection};
 
 use crate::effects;
 use crate::host::{Columns, TYPE_NAMES, definition_json, definition_keys, flags, item_json};
 use crate::text;
 use crate::writeback::{self, Change};
-use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, State, Value, define_accessor, handle, method, object, state, state_mut};
+use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, State, Value, handle, method, object, state, state_mut};
 
 /// The documents a runtime's projects read from, the active one's `uid`, and, once the first
 /// document is bound, the host functions every project's host shares and the size of the views.
@@ -23,16 +23,49 @@ pub(crate) struct Binding<H> {
     size: Option<H>,
 }
 
-/// A document and the project that reads from it: its `uid` (`DocState::uid` in the app), its
-/// active artboard, `project.activeArtboard`, and its file, once the app gave it
-/// ([`Documents::set_documents`]).
+/// A document and the project that reads from it: its `uid` (`DocState::uid` in the app), and its
+/// file, once the app gave it ([`Documents::set_documents`]).
 pub(crate) struct Bound<H> {
     uid: u64,
     pub(crate) project: H,
     pub doc: Arc<Document>,
     selection: Selection,
-    artboard: usize,
     file: Option<DocumentFile>,
+    /// The id of `project.activeArtboard`, and whether the script chose it.
+    artboard: (Option<u32>, bool),
+    /// The artboards as the script changed them, and as its last patch wrote them, until it's
+    /// applied.
+    artboards: Option<Vec<Artboard>>,
+    written: Option<Vec<Artboard>>,
+}
+
+impl<H> Bound<H> {
+    /// `project.artboards`, as the script changed them.
+    fn artboards(&self) -> &[Artboard] {
+        self.artboards.as_deref().unwrap_or(&self.doc.artboards)
+    }
+
+    fn artboards_mut(&mut self) -> &mut Vec<Artboard> {
+        self.artboards.get_or_insert_with(|| self.doc.artboards.clone())
+    }
+
+    /// The patch's `artboards`, for what the script changed since the last patch.
+    fn artboard_changes(&self) -> Vec<Json> {
+        let written = self.written.as_deref().unwrap_or(&self.doc.artboards);
+        self.artboards.as_deref().map(|changed| artboard_changes(written, changed)).unwrap_or_default()
+    }
+
+    /// The artboard `id`'s index.
+    fn artboard_index(&self, id: u32) -> Result<usize, Error> {
+        self.artboards().iter().position(|a| a.id == id).ok_or_else(|| Error::Script(format!("no artboard {id}")))
+    }
+
+    /// The id of `project.activeArtboard`: the first artboard once the active one is gone.
+    fn active_artboard(&self) -> Option<u32> {
+        let artboards = self.artboards();
+        let id = self.artboard.0.filter(|id| artboards.iter().any(|a| a.id == *id));
+        id.or(artboards.first().map(|a| a.id))
+    }
 }
 
 /// An open document of the app, as it sends them with each run ([`Documents::set_documents`]).
@@ -102,8 +135,6 @@ pub trait Documents<E: Engine> {
 
     /// Makes the document `uid`, as `doc` and `selection`, the active one: its project becomes
     /// the scope's, made the first time the document is bound, and catches up with it otherwise.
-    /// `project.artboards` lists the document's artboards and
-    /// `project.activeArtboard` is the active one: VectorCraft's, on top of Paper.js.
     fn bind(&mut self, scope: &Scope<E::Handle>, uid: u64, doc: Arc<Document>, selection: Selection) -> Result<(), Error>;
 
     /// Catches up with the app's open `documents`, in the order it opened them: each has its
@@ -140,6 +171,10 @@ pub trait Documents<E: Engine> {
     /// Makes artboard `index` of the active document its project's `activeArtboard`.
     fn set_artboard(&mut self, index: usize);
 
+    /// The artboard the script made the active document's `activeArtboard` since the app last set
+    /// it ([`Documents::set_artboard`]), by its id: the app's to make active.
+    fn chosen_artboard(&self) -> Option<u32>;
+
     /// Gives `scope`'s project the document window's view, `view` (its size, and its transform
     /// from the document, as `view.matrix`), and the document's current layer, `layer`, as its
     /// `activeLayer`, so a script sees what the window shows and adds to that layer.
@@ -169,8 +204,13 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         runtime.add_natives("effects", natives)?;
         let natives = document_natives(runtime.engine())?;
         runtime.add_natives("documents", natives)?;
+        let natives = artboard_natives(runtime.engine())?;
+        runtime.add_natives("artboards", natives)?;
         let paper = runtime.paper().clone();
-        runtime.engine().with_call(|call| crate::call_bundle(call, "setupDocuments", &[Value::Js(paper)]).map(|_| ()))?;
+        runtime.engine().with_call(|call| {
+            crate::call_bundle(call, "setupDocuments", &[Value::Js(paper.clone())])?;
+            crate::call_bundle(call, "setupArtboards", &[Value::Js(paper)]).map(|_| ())
+        })?;
         runtime.host().borrow_mut().set_bridge(State::<E::Handle>::default());
         // Canvases find the installed fonts themselves; the others the app's text has loaded
         // (bundled, craft-fonts' and those added, which have no file) they get from it, sharing
@@ -255,16 +295,26 @@ impl<E: Engine> Documents<E> for Runtime<E> {
     }
 
     fn take_patches(&mut self) -> Result<Vec<Patch<E::Handle>>, Error> {
-        let mut documents: Vec<(u64, E::Handle, Arc<Document>)> = {
-            let host = self.host().borrow();
-            state(&host)?.binding.documents.iter().map(|b| (b.uid, b.project.clone(), b.doc.clone())).collect()
+        let mut documents = {
+            let mut host = self.host().borrow_mut();
+            let documents = state_mut(&mut host)?.binding.documents.iter_mut().map(|b| {
+                let artboards = b.artboard_changes();
+                if !artboards.is_empty() {
+                    b.written = b.artboards.clone();
+                } else if b.written.is_none() {
+                    // Unchanged, the document's own are read again, as the app changes them:
+                    b.artboards = None;
+                }
+                (b.uid, b.project.clone(), b.doc.clone(), artboards)
+            });
+            documents.collect::<Vec<_>>()
         };
         let active = state(&self.host().borrow())?.binding.active;
         documents.sort_by_key(|(uid, ..)| Some(*uid) != active);
         // Not borrowed while the write-back calls into the script, which may need the host.
         self.engine().with_call(|call| {
             let mut patches = Vec::new();
-            for (uid, project, doc) in documents {
+            for (uid, project, doc, artboards) in documents {
                 let changes = handle(method(call, &project, "takeChanges", &[])?, "takeChanges()")?;
                 let count = number(call.get(&changes, "length")?);
                 // Not sized by `count`, which the script may have made up.
@@ -280,7 +330,7 @@ impl<E: Engine> Documents<E> for Runtime<E> {
                         _ => definitions.push(object(call, &entry, "definition")?),
                     }
                 }
-                patches.extend(writeback::patch(call, uid, &doc, list, &definitions)?);
+                patches.extend(writeback::patch(call, uid, &doc, list, &definitions, artboards)?);
             }
             Ok(patches)
         })
@@ -288,7 +338,14 @@ impl<E: Engine> Documents<E> for Runtime<E> {
 
     #[cfg(target_arch = "wasm32")]
     fn has_changes(&mut self) -> Result<bool, Error> {
-        let projects: Vec<E::Handle> = state(&self.host().borrow())?.binding.documents.iter().map(|b| b.project.clone()).collect();
+        let projects: Vec<E::Handle> = {
+            let host = self.host().borrow();
+            let documents = &state(&host)?.binding.documents;
+            if documents.iter().any(|b| !b.artboard_changes().is_empty()) {
+                return Ok(true);
+            }
+            documents.iter().map(|b| b.project.clone()).collect()
+        };
         self.engine().with_call(|call| {
             for project in &projects {
                 if crate::truthy(&method(call, project, "hasChanges", &[])?) {
@@ -327,6 +384,10 @@ impl<E: Engine> Documents<E> for Runtime<E> {
             }
         }
         (bound.doc, bound.selection) = (doc, selection);
+        // The document has the artboards the patch wrote, and those changed since are still to go:
+        if bound.artboards == bound.written.take() {
+            bound.artboards = None;
+        }
         let project = bound.project.clone();
         // What the effects drew of objects the patch left out isn't in the document: they draw again.
         if result["skipped"].as_array().is_some_and(|skipped| !skipped.is_empty()) {
@@ -355,8 +416,14 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         };
         let binding = &mut state.binding;
         if let Some(bound) = binding.active.and_then(|uid| binding.get_mut(uid)) {
-            bound.artboard = index;
+            bound.artboard = (bound.doc.artboards.get(index).map(|a| a.id), false);
         }
+    }
+
+    fn chosen_artboard(&self) -> Option<u32> {
+        let host = self.host().borrow();
+        let bound = state(&host).ok()?.binding.active()?;
+        bound.artboard.1.then(|| bound.active_artboard()).flatten()
     }
 
     fn set_window(&mut self, scope: &Scope<E::Handle>, view: Option<&crate::overlay::View>, layer: Option<NodeId>) -> Result<(), Error> {
@@ -446,8 +513,6 @@ fn add_project<E: Engine>(
         Some(functions) => functions,
         None => host_functions(runtime)?,
     };
-    let artboards = runtime.engine().function("artboards", artboards)?;
-    let active_artboard = runtime.engine().function("activeArtboard", active_artboard)?;
     let global = runtime.engine().global()?;
     let (paper, binding) = (runtime.paper().clone(), runtime.host().clone());
     runtime.engine().with_call(|call| {
@@ -474,12 +539,12 @@ fn add_project<E: Engine>(
             project: project.clone(),
             doc,
             selection,
-            artboard: 0,
             file: None,
+            artboard: (None, false),
+            artboards: None,
+            written: None,
         });
         call.set(&project, "host", &Value::Js(host))?;
-        define_accessor(call, &global, &project, "artboards", artboards, None)?;
-        define_accessor(call, &global, &project, "activeArtboard", active_artboard, None)?;
         call.set(&project, "trackChanges", &Value::Bool(true))?;
         register(call, &project, &selected)?;
         Ok(project)
@@ -501,15 +566,8 @@ fn host_functions<E: Engine>(runtime: &mut Runtime<E>) -> Result<E::Handle, Erro
     let apply_effect = runtime.engine().function("apply", apply_effect)?;
     let paper = runtime.paper().clone();
     let functions = runtime.engine().with_call(|call| {
-        let rectangle = object(call, &paper, "Rectangle")?;
         let base = object(call, &paper, "Base")?;
-        {
-            let host = call.host()?;
-            let mut host = host.borrow_mut();
-            let state = state_mut(&mut host)?;
-            state.rectangle = Some(rectangle);
-            state.base = Some(base);
-        }
+        state_mut(&mut call.host()?.borrow_mut())?.base = Some(base);
         // The app's geometry effects draw as the app draws them, also those Paper.js has its own for:
         let effect = object(call, &paper, "Effect")?;
         for (kind, label, defaults) in effects::types() {
@@ -599,37 +657,6 @@ fn key<H>(args: &[Value<H>]) -> Option<NodeId> {
     }
 }
 
-/// `project.artboards`: the document's artboards, in order, each as `{ name, bounds }`.
-fn artboards<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
-    let host = project_host(call, this)?;
-    let boards = with_bound(call, &host, |doc, _| doc.artboards.iter().map(|a| (a.name.clone(), a.rect)).collect::<Vec<_>>())?;
-    let list = boards.into_iter().map(|(name, rect)| artboard(call, name, rect).map(Value::Js)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::Js(call.new_array(&list)?))
-}
-
-/// `project.activeArtboard`: the active one of `project.artboards` (the first when there is no
-/// such artboard), `null` without artboards.
-fn active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
-    let host = project_host(call, this)?;
-    let uid = bound_uid(call, &host)?;
-    let index = state(&call.host()?.borrow())?.binding.get(uid).map_or(0, |b| b.artboard);
-    match with_bound(call, &host, |doc, _| doc.artboards.get(index).or(doc.artboards.first()).map(|a| (a.name.clone(), a.rect)))? {
-        Some((name, rect)) => Ok(Value::Js(artboard(call, name, rect)?)),
-        None => Ok(Value::Null),
-    }
-}
-
-/// An artboard as scripts see it: `{ name, bounds }`.
-fn artboard<H: Clone + 'static>(call: &mut dyn Call<H>, name: String, rect: craft_geom::Rect) -> Result<H, Error> {
-    let rectangle = state(&call.host()?.borrow())?.rectangle.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
-    let board = call.new_object()?;
-    call.set(&board, "name", &Value::String(name))?;
-    let args = [rect.x0, rect.y0, rect.width(), rect.height()].map(Value::Number);
-    let bounds = call.construct(&rectangle, &args)?;
-    call.set(&board, "bounds", &bounds)?;
-    Ok(board)
-}
-
 /// The natives core's `src/documents.js` talks through. Opening, making, saving, exporting,
 /// showing and closing documents aren't VectorCraft's yet: they throw, saying so.
 fn document_natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E::Handle)>, Error> {
@@ -677,6 +704,167 @@ fn document_file<H: Clone + 'static>(call: &mut dyn Call<H>, args: &[Value<H>]) 
     }
     let uid = bound_uid(call, &host)?;
     Ok(state(&call.host()?.borrow())?.binding.get(uid).and_then(|bound| bound.file.clone()))
+}
+
+/// The natives core's `src/artboards.js` talks through, on the project's own list of the
+/// artboards, which its patch writes back ([`artboard_changes`]). Core keeps the rules: a locked
+/// artboard doesn't move and isn't removed, and the last one stays.
+fn artboard_natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E::Handle)>, Error> {
+    let natives: [(&str, HostFunction<E::Handle>); 6] = [
+        ("get", get_artboards),
+        ("getActive", get_active_artboard),
+        ("setActive", set_active_artboard),
+        ("set", set_artboard),
+        ("add", add_artboard),
+        ("remove", remove_artboard),
+    ];
+    natives.into_iter().map(|(name, f)| Ok((name, engine.function(name, f)?))).collect()
+}
+
+/// `get(project)`: the artboards as JSON, `[{ id, name, bounds: { x, y, width, height }, locked }]`.
+fn get_artboards<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let artboards = with_artboards(call, args, |bound| {
+        let list = bound.artboards().iter().map(|a| {
+            let r = a.rect;
+            json!({ "id": a.id, "name": a.name, "bounds": { "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }, "locked": a.locked })
+        });
+        Ok(Json::Array(list.collect()))
+    })?;
+    Ok(Value::String(artboards.to_string()))
+}
+
+/// `getActive(project)`: the active artboard's id.
+fn get_active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let id = with_artboards(call, args, |bound| Ok(bound.active_artboard()))?;
+    Ok(id.map_or(Value::Null, |id| Value::Number(id.into())))
+}
+
+/// `setActive(project, id)`.
+fn set_active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let id = artboard_id(args)?;
+    with_artboards(call, args, |bound| {
+        bound.artboard_index(id)?;
+        bound.artboard = (Some(id), true);
+        Ok(Value::Undefined)
+    })
+}
+
+/// `set(project, id, json)`: the artboard's `{ name }` (`''`: its default name) or `{ bounds }`.
+fn set_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let (id, props) = (artboard_id(args)?, artboard_props(args.get(2))?);
+    with_artboards(call, args, |bound| {
+        let index = bound.artboard_index(id)?;
+        let artboard = &mut bound.artboards_mut()[index];
+        if let Some(name) = props.name {
+            artboard.name = artboard_name(name, index);
+        }
+        if let Some(rect) = props.rect {
+            artboard.rect = rect;
+        }
+        Ok(Value::Undefined)
+    })
+}
+
+/// `add(project, json)`: a new artboard last, `{ name, bounds }`; its id.
+fn add_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let props = artboard_props(args.get(1))?;
+    let rect = props.rect.ok_or_else(|| Error::Script("a new artboard needs its bounds".into()))?;
+    with_artboards(call, args, |bound| {
+        // Above every id the document has or had, which the patch keeps:
+        let taken = bound.doc.artboards.iter().chain(bound.artboards()).map(|a| a.id);
+        let id = taken.fold(bound.doc.retired_artboard_id.get(), u32::max).saturating_add(1);
+        let artboards = bound.artboards_mut();
+        let name = artboard_name(props.name.unwrap_or_default(), artboards.len());
+        artboards.push(Artboard::new(id, name, rect));
+        Ok(Value::Number(id.into()))
+    })
+}
+
+/// `remove(project, id)`.
+fn remove_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
+    let id = artboard_id(args)?;
+    with_artboards(call, args, |bound| {
+        let index = bound.artboard_index(id)?;
+        bound.artboards_mut().remove(index);
+        Ok(Value::Undefined)
+    })
+}
+
+/// Runs `f` with the binding of the document whose project is the first argument.
+fn with_artboards<H: Clone + 'static, R>(
+    call: &mut dyn Call<H>,
+    args: &[Value<H>],
+    f: impl FnOnce(&mut Bound<H>) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let host = project_host(call, args.first().unwrap_or(&Value::Undefined))?;
+    let uid = bound_uid(call, &host)?;
+    let host = call.host()?;
+    let mut host = host.borrow_mut();
+    let bound = state_mut(&mut host)?.binding.get_mut(uid).ok_or_else(|| Error::Script("the project's document closed".into()))?;
+    f(bound)
+}
+
+/// The artboard id, the second argument.
+fn artboard_id<H>(args: &[Value<H>]) -> Result<u32, Error> {
+    match args.get(1) {
+        Some(Value::Number(id)) if id.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(id) => Ok(*id as u32),
+        _ => Err(Error::Script("an artboard's id is a whole number".into())),
+    }
+}
+
+/// What a script sets of an artboard, as JSON: `name` and `bounds`.
+#[derive(Default)]
+struct ArtboardProps {
+    name: Option<String>,
+    rect: Option<craft_geom::Rect>,
+}
+
+fn artboard_props<H>(json: Option<&Value<H>>) -> Result<ArtboardProps, Error> {
+    let Some(Value::String(json)) = json else {
+        return Err(Error::Script("an artboard's properties come as JSON".into()));
+    };
+    let props: Json = serde_json::from_str(json).map_err(|e| Error::Script(format!("an artboard's properties: {e}")))?;
+    let name = props.get("name").and_then(Json::as_str).map(|name| name.trim().to_owned());
+    let rect = match props.get("bounds") {
+        Some(bounds) => {
+            let [x, y, width, height] = ["x", "y", "width", "height"].map(|key| bounds.get(key).and_then(Json::as_f64).unwrap_or(f64::NAN));
+            // As the app's artboard commands take them:
+            let side = |side: f64| side > 0.0 && side <= vectorcraft_doc::MAX_ARTBOARD_SIDE;
+            if !(x.is_finite() && y.is_finite() && side(width) && side(height)) {
+                let max = vectorcraft_doc::MAX_ARTBOARD_SIDE;
+                return Err(Error::Script(format!("an artboard's width and height must be more than 0 and at most {max} pt")));
+            }
+            Some(craft_geom::Rect::new(x, y, x + width, y + height))
+        }
+        None => None,
+    };
+    Ok(ArtboardProps { name, rect })
+}
+
+/// `name`, or for `''` the default name of the artboard at `index`, Artboard N.
+fn artboard_name(name: String, index: usize) -> String {
+    if name.is_empty() { format!("Artboard {}", index + 1) } else { name }
+}
+
+/// The patch's `artboards` for what the script changed of `artboards`, the document's, to
+/// `changed`, by id: the artboards it removed, added, and renamed or moved.
+fn artboard_changes(artboards: &[Artboard], changed: &[Artboard]) -> Vec<Json> {
+    let bounds = |a: &Artboard| json!([a.rect.x0, a.rect.y0, a.rect.width(), a.rect.height()]);
+    let removed = artboards.iter().filter(|a| !changed.iter().any(|c| c.id == a.id)).map(|a| json!({ "id": a.id, "remove": true }));
+    let set = changed.iter().filter_map(|c| match artboards.iter().find(|a| a.id == c.id) {
+        None => Some(json!({ "id": c.id, "new": true, "name": c.name, "bounds": bounds(c) })),
+        Some(a) => {
+            let mut entry = json!({ "id": c.id });
+            if a.name != c.name {
+                entry["name"] = json!(c.name);
+            }
+            if a.rect != c.rect {
+                entry["bounds"] = bounds(c);
+            }
+            (entry.as_object().is_some_and(|e| e.len() > 1)).then_some(entry)
+        }
+    });
+    removed.chain(set).collect()
 }
 
 /// The host of the project `this`.
