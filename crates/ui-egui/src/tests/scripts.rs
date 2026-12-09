@@ -2474,6 +2474,18 @@ fn an_object_property_named_after_a_handler_does_not_make_a_script_a_tool() {
     assert!(crate::scripts::is_tool("function onMouseDown(event) {}"));
 }
 
+/// An object or class method, a call, or a comparison named after a handler defines no
+/// global handler: the script is no tool.
+#[test]
+fn an_object_method_named_after_a_handler_does_not_make_a_script_a_tool() {
+    assert!(!crate::scripts::is_tool("var handlers = { onMouseDown(event) {} };"));
+    assert!(!crate::scripts::is_tool("class Pad { onKeyDown(event) {} }"));
+    assert!(!crate::scripts::is_tool("onMouseDown(event);"));
+    assert!(!crate::scripts::is_tool("console.log(onMouseDown == null);"));
+    assert!(crate::scripts::is_tool("onMouseDown = function(event) {};"));
+    assert!(crate::scripts::is_tool("function onMouseDown(event) {}"));
+}
+
 /// The console's lines and the field's text come back in the next session, and Clear Console empties
 /// the saved lines too.
 #[test]
