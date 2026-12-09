@@ -14359,8 +14359,10 @@ var paper = (function() {
 		*     for the view, or an ID string by which to find the element, or the
 		*     size of the canvas to be created for usage in a web worker.
 		*/
-		constructor(element) {
-			super(true);
+		constructor(element, activate = true) {
+			// Scriptographer's host (patched here, vendored): a new document's project becomes
+			// active once its host is set, not before it is initialized.
+			super(activate);
 			this._children = [];
 			this._namedChildren = {};
 			this._activeLayer = null;
