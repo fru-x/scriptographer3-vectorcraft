@@ -933,7 +933,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     if let Some(limit) = changed("miterLimit").and_then(Json::as_f64) {
         stroke.miter_limit = limit.max(1.0);
     }
-    if changed("dashArray").is_some() || changed("dashOffset").is_some() {
+    if changed("dashArray").is_some() || changed("dashOffset").is_some() || changed("dashAlignment").is_some() {
         let pattern: Vec<f64> = props
             .get("dashArray")
             .and_then(Json::as_array)
@@ -944,8 +944,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
             .map(|n| n.max(0.0))
             .collect();
         let offset = props.get("dashOffset").and_then(Json::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0);
-        // Aligning dashes to corners is VectorCraft's own, and stays:
-        let align_corners = stroke.dash.as_ref().is_some_and(|dash| dash.align_corners);
+        let align_corners = props.get("dashAlignment").and_then(Json::as_str) == Some("corners");
         stroke.dash = (!pattern.is_empty()).then_some(Dash { pattern, offset, align_corners });
     }
 }
