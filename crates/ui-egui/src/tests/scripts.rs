@@ -1126,6 +1126,25 @@ fn a_failing_init_script_marks_its_folder_and_a_successful_one_clears_it() {
     assert!(!failed.contains_key(&bad), "a successful rerun clears the mark: {failed:?}");
 }
 
+#[test]
+fn an_init_that_fails_after_the_wait_still_marks_its_folder() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-late");
+    let init = folder.0.join("__init__.js");
+    // Trabaja más de RUN_WAIT (2 s) y falla después: el fallo llega en un frame posterior.
+    std::fs::write(&init, "var end = Date.now() + 2100\nwhile (Date.now() < end) {}\nthrow new Error('late boom')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    let ctx = egui::Context::default();
+    crate::scripts::frame(&mut app, &ctx, 0.0); // espera RUN_WAIT y lo deja corriendo
+    let start = std::time::Instant::now();
+    while app.scripts.failed_inits().is_empty() && start.elapsed() < std::time::Duration::from_secs(5) {
+        crate::scripts::frame(&mut app, &ctx, start.elapsed().as_secs_f64());
+    }
+    let failed = app.scripts.failed_inits();
+    assert!(failed.contains_key(&init), "la carpeta se marca: {failed:?}");
+    assert!(failed.get(&init).is_some_and(|e| e.contains("late boom")), "el tooltip lleva el error: {failed:?}");
+}
+
 /// A failing `__init__` that is gone no longer marks its folder once the folders are listed again,
 /// as they are when the app comes to the front.
 #[test]

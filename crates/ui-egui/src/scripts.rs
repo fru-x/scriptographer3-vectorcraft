@@ -769,7 +769,7 @@ pub(crate) fn notify(app: &mut VectorcraftApp, handler: &'static str) {
         script.queued.push_back(Work::Handler(handler));
         let result = pump(app, script, None, until);
         if let Err(e) = &result {
-            report(app, &script.name, e);
+            report_script(app, script, e);
         }
         result.is_ok()
     });
@@ -914,7 +914,7 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
     let mut scripts = std::mem::take(&mut app.scripts.running);
     scripts.retain_mut(|script| {
         let keeps = pump(app, script, Some((now - script.started) * 1000.0), until).unwrap_or_else(|e| {
-            report(app, &script.name, &e);
+            report_script(app, script, &e);
             false
         });
         if !keeps {
@@ -1597,7 +1597,7 @@ fn answer_keys(app: &mut VectorcraftApp) {
         if app.scripts.held.iter().any(|h| h.owing.contains(&script.id))
             && let Err(e) = pump(app, script, None, until)
         {
-            report(app, &script.name, &e);
+            report_script(app, script, &e);
             return false;
         }
         for held in &mut app.scripts.held {
@@ -1701,7 +1701,7 @@ fn to_tool(app: &mut VectorcraftApp, work: impl IntoIterator<Item = Work>) {
     }));
     match pump(app, &mut script, None, Instant::now() + FRAME_WAIT) {
         Ok(_) => app.scripts.running.push(script),
-        Err(e) => report(app, &script.name, &e),
+        Err(e) => report_script(app, &script, &e),
     }
     app.scripts.tidy();
 }
@@ -1754,6 +1754,17 @@ fn report(app: &mut VectorcraftApp, name: &str, error: &str) {
     app.scripts.push_log(message.clone(), true);
     show_console(app);
     app.status(message);
+}
+
+/// Reports a script's error, and marks its folder when it is one of the folders' `__init__`
+/// scripts that failed after the app stopped waiting for it.
+fn report_script(app: &mut VectorcraftApp, script: &Running, error: &str) {
+    report(app, &script.name, error);
+    if script.init
+        && let Some(path) = &script.path
+    {
+        app.scripts.mark_init_failed(path, error.to_owned());
+    }
 }
 
 /// Shows the Scriptographer Console when it isn't showing, as Scriptographer's did when a script
