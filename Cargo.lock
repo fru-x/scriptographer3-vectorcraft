@@ -7679,7 +7679,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scriptographer-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lehni/scriptographer-core?rev=f2b27bab903a080f3c81f812b6ade0d3f821dfd0#f2b27bab903a080f3c81f812b6ade0d3f821dfd0"
+source = "git+https://github.com/lehni/scriptographer-core?rev=fd1426d588e81dec1c6d8a96d4f20079ab04a6af#fd1426d588e81dec1c6d8a96d4f20079ab04a6af"
 dependencies = [
  "boa_engine",
  "brotli 8.0.4",
@@ -8373,7 +8373,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

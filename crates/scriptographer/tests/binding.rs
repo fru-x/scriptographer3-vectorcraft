@@ -12,7 +12,7 @@ use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
-use vectorcraft_scriptographer::{Documents, Engine, Runtime};
+use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime};
 
 /// A session with one layer holding two rectangles, a (bottom) and b.
 fn document() -> (Session, NodeId, NodeId) {
@@ -526,6 +526,48 @@ fn artboards_and_the_active_one<E: Engine>() {
     assert_eq!(
         runtime.take_output(),
         ["Artboard 1 { x: 0, y: 0, width: 400, height: 300 }", "Artboard 2 { x: 500, y: 0, width: 200, height: 100 }", "Artboard 2 200"]
+    );
+}
+
+fn projects_are_the_open_documents<E: Engine>() {
+    let (mut s, _, _) = document();
+    let path = std::env::temp_dir().join(format!("scriptographer-documents-{}.vectorcraft", std::process::id()));
+    s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("file.new", &json!({"width": 200, "height": 100})).unwrap();
+    s.execute("shape.rectangle", &json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap();
+    let documents = s
+        .documents()
+        .iter()
+        .map(|st| OpenDocument {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
+        })
+        .collect::<Vec<_>>();
+    let names: Vec<String> = s.documents().iter().map(|st| st.title()).collect();
+    let st = s.active().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    runtime.set_documents(&scope, documents).unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "paper.projects.forEach(p => console.log(p.name, p.file ? p.file.path : null, p.modified, p === project))\n\
+             console.log(new Project().name)\n\
+             try { Project.exportFormats } catch (e) { console.log(e.message) }",
+        )
+        .unwrap();
+    std::fs::remove_file(&path).ok();
+    assert_eq!(
+        runtime.take_output(),
+        [
+            format!("{} {} false false", names[0], path.to_string_lossy()),
+            format!("{} null true true", names[1]),
+            "null".to_string(),
+            "VectorCraft's scripts can't open, create, save, export, show or close documents yet".to_string(),
+        ]
     );
 }
 
@@ -2243,6 +2285,11 @@ macro_rules! engine_tests {
             #[test]
             fn artboards_and_the_active_one() {
                 super::artboards_and_the_active_one::<$engine>();
+            }
+
+            #[test]
+            fn projects_are_the_open_documents() {
+                super::projects_are_the_open_documents::<$engine>();
             }
 
             #[test]

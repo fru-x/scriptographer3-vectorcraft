@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use vectorcraft_engine::Session;
-use vectorcraft_scriptographer::Setup;
 use vectorcraft_scriptographer::worker::{Reply, Request, Work, Worker};
+use vectorcraft_scriptographer::{DocumentFile, OpenDocument, Setup};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -43,16 +43,20 @@ fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
     // The styles the app gives scripts.
     let paint = &s.paint;
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &s.new_type_style().fill);
-    worker.send(Request::Run {
-        uid: st.uid,
-        doc: st.doc.clone(),
-        selection: st.selection.clone(),
-        artboard: 0,
-        style,
-        view: None,
-        layer: None,
-        work,
-    });
+    worker.send(Request::Run { uid: st.uid, documents: open_documents(s), artboard: 0, style, view: None, layer: None, work });
+}
+
+/// The session's open documents, as the app sends them with each run.
+fn open_documents(s: &Session) -> Vec<OpenDocument> {
+    s.documents()
+        .iter()
+        .map(|st| OpenDocument {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
+        })
+        .collect()
 }
 
 /// Waits until `now` milliseconds have passed since the worker started, and, for a `frame`, until
@@ -287,6 +291,7 @@ fn a_document_that_closes_during_a_dialog_takes_its_project() {
     s.set_active(1);
     send(&s, &worker, Work::Execute("Dialog.alert('Wait')".into()));
     let Some(Reply::Ask(_)) = worker.recv(WAIT) else { panic!("a question") };
+    s.execute("file.close", &json!({"index": 0})).unwrap();
     worker.send(Request::Closed(first));
     worker.send(Request::Answer(json!(true)));
     assert_eq!(settle(&mut s, &worker), None);
@@ -393,11 +398,9 @@ fn scripts_see_and_change_the_window_and_the_current_layer() {
     let run = |s: &Session, source: &str| {
         let st = s.active().unwrap();
         let style = vectorcraft_scriptographer::host::current_style(&s.paint.fill, &s.paint.stroke, s.paint.stroke_width, &s.new_type_style().fill);
-        let (doc, selection) = (st.doc.clone(), st.selection.clone());
         worker.send(Request::Run {
             uid: st.uid,
-            doc,
-            selection,
+            documents: open_documents(s),
             artboard: 0,
             style,
             view: Some(view),
