@@ -58,6 +58,10 @@ fn label_within_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option
 /// standard-definition ratios video uses (0.9, 1.2, 1.33, 2) with room to spare.
 pub const VIDEO_PIXEL_ASPECT_RANGE: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 
+/// Largest artboard side, points: the span of the canvas ([`crate::MAX_COORD`] from the origin)
+/// less the largest bleed on both sides, 3,999,856 pt.
+pub const MAX_ARTBOARD_SIDE: f64 = crate::MAX_COORD - 2.0 * crate::setup::MAX_BLEED;
+
 /// How far in from each edge of an artboard the video safe areas lie, as a share of its width
 /// (left and right) and of its height (top and bottom): the action-safe area 3.5% and the
 /// title-safe (graphics-safe) area 5%, as EBU R 95 sets them for 16:9 television
@@ -81,6 +85,23 @@ fn pixel_aspect_within_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f
 }
 
 impl Artboard {
+    /// An artboard of `rect` with nothing else set: unlocked, without marks, background color or
+    /// guide label, its video pixels square.
+    pub fn new(id: u32, name: String, rect: Rect) -> Self {
+        Self {
+            id,
+            name,
+            rect,
+            locked: false,
+            show_center_mark: false,
+            show_cross_hairs: false,
+            show_video_safe_areas: false,
+            video_ruler_pixel_aspect_ratio: 1.0,
+            color: None,
+            guide_label: None,
+        }
+    }
+
     /// The action-safe and the title-safe area of the artboard, in that order, each inset from its
     /// edges by the share of [`VIDEO_SAFE_INSETS`] (Show Video Safe Areas).
     pub fn video_safe_areas(&self) -> [Rect; 2] {

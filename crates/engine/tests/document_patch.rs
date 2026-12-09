@@ -883,3 +883,106 @@ fn images_go_in_under_their_content_keys() {
         assert!(s.execute("document.patch", &json!({"images": images})).is_err(), "{images}");
     }
 }
+
+/// The artboards' ids, names and rectangles as `[x, y, width, height]`.
+fn artboards(s: &Session) -> Vec<(u32, String, [f64; 4])> {
+    let doc = &s.active().unwrap().doc;
+    doc.artboards.iter().map(|a| (a.id, a.name.clone(), [a.rect.x0, a.rect.y0, a.rect.width(), a.rect.height()])).collect()
+}
+
+#[test]
+fn artboards_are_added_changed_and_removed_as_one_undo_step() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
+    s.execute("artboard.new", &json!({"x": 800, "y": 0, "width": 100, "height": 100, "name": "Gone"})).unwrap();
+    s.execute("guide.add", &json!({"vertical": true, "pos": 550, "artboard": 1})).unwrap();
+    let before = document(&mut s);
+    let [first, second, third] = [0, 1, 2].map(|i| artboards(&s)[i].0);
+    let fresh = third + 10;
+
+    let result = s
+        .execute(
+            "document.patch",
+            &json!({"artboards": [
+                {"id": first, "name": "Cover"},
+                // Moved 100 down, at its size: its guide goes along.
+                {"id": second, "name": "", "bounds": [500, 100, 200, 100]},
+                {"id": third, "remove": true},
+                {"id": fresh, "new": true, "bounds": [0, 400, 50, 50]},
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(result["artboards"], json!([fresh]), "the new artboard keeps the id it came with");
+    assert_eq!(
+        artboards(&s),
+        [
+            (first, "Cover".into(), [0.0, 0.0, 400.0, 300.0]),
+            (second, "Artboard 2".into(), [500.0, 100.0, 200.0, 100.0]),
+            (fresh, "Artboard 3".into(), [0.0, 400.0, 50.0, 50.0]),
+        ]
+    );
+    let guides = s.active().unwrap().doc.ruler_guides();
+    assert_eq!((guides.len(), guides[0].pos), (1, 550.0), "a vertical guide stays where it is on a move down");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(document(&mut s), before, "one undo step undoes the patch");
+}
+
+#[test]
+fn a_moved_artboard_takes_its_guides_along() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("guide.add", &json!({"vertical": true, "pos": 50, "artboard": 0})).unwrap();
+    let id = artboards(&s)[0].0;
+    s.execute("document.patch", &json!({"artboards": [{"id": id, "bounds": [30, 0, 400, 300]}]})).unwrap();
+    assert_eq!(s.active().unwrap().doc.ruler_guides()[0].pos, 80.0);
+    s.execute("document.patch", &json!({"artboards": [{"id": id, "bounds": [30, 0, 500, 300]}]})).unwrap();
+    assert_eq!(s.active().unwrap().doc.ruler_guides()[0].pos, 80.0, "a resize leaves the guides");
+}
+
+#[test]
+fn a_new_artboard_never_takes_an_id_the_document_had() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("artboard.new", &json!({})).unwrap();
+    let gone = artboards(&s)[1].0;
+    s.execute("artboard.delete", &json!({"index": 1})).unwrap();
+    let result = s.execute("document.patch", &json!({"artboards": [{"id": gone, "new": true, "bounds": [0, 0, 10, 10]}]})).unwrap();
+    let id = result["artboards"][0].as_u64().unwrap() as u32;
+    assert!(id > gone, "{id} after {gone}");
+    assert_eq!(artboards(&s)[1].0, id);
+}
+
+#[test]
+fn locked_artboards_and_the_last_one_stay() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("artboard.new", &json!({})).unwrap();
+    let [first, second] = [0, 1].map(|i| artboards(&s)[i].0);
+    s.execute("artboard.setProps", &json!({"index": 1, "locked": true})).unwrap();
+    let before = artboards(&s);
+    for entry in [json!({"id": second, "bounds": [0, 0, 10, 10]}), json!({"id": second, "remove": true})] {
+        let error = s.execute("document.patch", &json!({"artboards": [entry]})).unwrap_err().to_string();
+        assert!(error.contains("locked"), "{error}");
+    }
+    assert_eq!(artboards(&s), before);
+    s.execute("document.patch", &json!({"artboards": [{"id": second, "name": "Kept"}]})).unwrap();
+    assert_eq!(artboards(&s)[1].1, "Kept", "a locked artboard is renamed");
+
+    s.execute("document.patch", &json!({"artboards": [{"id": first, "remove": true}]})).unwrap();
+    s.execute("artboard.setProps", &json!({"index": 0, "locked": false})).unwrap();
+    let error = s.execute("document.patch", &json!({"artboards": [{"id": second, "remove": true}]})).unwrap_err().to_string();
+    assert!(error.contains("at least one artboard"), "{error}");
+    assert_eq!(artboards(&s).len(), 1);
+}
+
+#[test]
+fn an_artboard_side_out_of_range_is_an_error() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = artboards(&s)[0].0;
+    let before = artboards(&s);
+    assert!(s.execute("document.patch", &json!({"artboards": [{"id": id, "bounds": [0, 0, 1e9, 10]}]})).is_err());
+    assert_eq!(artboards(&s), before);
+}
