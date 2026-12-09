@@ -14,16 +14,19 @@ use serde_json::Value as Json;
 use vectorcraft_doc::{Document, NodeId, Selection};
 
 use crate::overlay::{Overlay, View};
-use crate::{Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Selected, Setup};
+use crate::{
+    Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Selected, Setup,
+};
 
 /// What the app asks a worker to do.
 pub enum Request {
-    /// Make the document `uid` the active one, and catch up with it, its active artboard and the
-    /// style new art takes in the app (as [`crate::host::current_style`] makes it), then do `work`,
-    /// and draw the overlay of its draw handlers for the document's `view`, when the app shows one.
+    /// Catch up with the app's open `documents` and make the document `uid`, one of them, the
+    /// active one, with its active artboard and the style new art takes in the app (as
+    /// [`crate::host::current_style`] makes it), then do `work`, and draw the overlay of its draw
+    /// handlers for the document's `view`, when the app shows one.
     /// The script's `view` is that window's, and its project's `activeLayer` the document's current
     /// `layer`.
-    Run { uid: u64, doc: Arc<Document>, selection: Selection, artboard: usize, style: Json, view: Option<View>, layer: Option<NodeId>, work: Work },
+    Run { uid: u64, documents: Vec<OpenDocument>, artboard: usize, style: Json, view: Option<View>, layer: Option<NodeId>, work: Work },
     /// The answer to [`Reply::Changes`]: `document.patch`'s result, and the document after it.
     /// `behind` when the document had changed in other ways since the patch's base.
     Applied { result: Json, doc: Arc<Document>, selection: Selection, behind: bool },
@@ -139,9 +142,7 @@ impl<E: Engine> Script<E> {
 
     fn handle(&mut self, request: Request) -> Vec<Reply> {
         match request {
-            Request::Run { uid, doc, selection, artboard, style, view, layer, work } => {
-                self.run(uid, doc, selection, artboard, style, view, layer, work)
-            }
+            Request::Run { uid, documents, artboard, style, view, layer, work } => self.run(uid, documents, artboard, style, view, layer, work),
             // An answer no dialog waits for.
             Request::Answer(_) => Vec::new(),
             Request::Applied { result, doc, selection, behind } => match self.pending.pop_front() {
@@ -167,8 +168,7 @@ impl<E: Engine> Script<E> {
     fn run(
         &mut self,
         uid: u64,
-        doc: Arc<Document>,
-        selection: Selection,
+        documents: Vec<OpenDocument>,
         artboard: usize,
         style: Json,
         view: Option<View>,
@@ -176,7 +176,11 @@ impl<E: Engine> Script<E> {
         work: Work,
     ) -> Vec<Reply> {
         self.window = (None, None);
-        if let Err(e) = self.runtime.bind(&self.scope, uid, doc, selection) {
+        let Some((doc, selection)) = documents.iter().find(|d| d.uid == uid).map(|d| (d.doc.clone(), d.selection.clone())) else {
+            return vec![self.done(Some(format!("document {uid} is not open")))];
+        };
+        let bound = self.runtime.set_documents(&self.scope, documents).and_then(|()| self.runtime.bind(&self.scope, uid, doc, selection));
+        if let Err(e) = bound {
             return vec![self.done(Some(e.to_string()))];
         }
         self.runtime.set_artboard(artboard);
