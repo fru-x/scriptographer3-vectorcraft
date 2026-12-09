@@ -1538,6 +1538,30 @@ fn every_switch_reaches_the_project_class<E: Engine>() {
     assert_eq!(runtime.take_output(), ["deactivate 0", "activate 1 0", "deactivate 1", "activate 0 1"]);
 }
 
+/// A class handler sees a new document's project whole on its first `activate`: its host has
+/// read the document, so the layers and their items are there.
+fn the_class_handler_sees_the_new_project_whole<E: Engine>() {
+    let (mut s, _, _) = document();
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap();
+    let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
+    let mut runtime = Runtime::<E>::new().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    let bind = |runtime: &mut Runtime<E>, s: &Session, uid| {
+        let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
+        runtime.bind(&scope, uid, st.doc.clone(), st.selection.clone()).unwrap();
+    };
+    bind(&mut runtime, &s, first);
+    runtime
+        .execute(
+            &scope,
+            "Project.onActivate = function() { console.log('activate', this.artboards.length, this.layers.length, this.activeLayer.children.length) }",
+        )
+        .unwrap();
+    bind(&mut runtime, &s, second);
+    assert_eq!(runtime.take_output(), ["activate 1 1 1"]);
+}
+
 /// A document that closes takes its project with it; the script goes on with the others.
 fn a_closed_documents_project_goes<E: Engine>() {
     let (mut s, _, _) = document();
@@ -1963,6 +1987,11 @@ macro_rules! engine_tests {
             #[test]
             fn every_switch_reaches_the_project_class() {
                 super::every_switch_reaches_the_project_class::<$engine>();
+            }
+
+            #[test]
+            fn the_class_handler_sees_the_new_project_whole() {
+                super::the_class_handler_sees_the_new_project_whole::<$engine>();
             }
 
             #[test]

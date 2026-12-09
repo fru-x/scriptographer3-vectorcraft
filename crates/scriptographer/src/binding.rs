@@ -108,7 +108,7 @@ impl<E: Engine> Runtime<E> {
                 Some(size) => {
                     let size = method(call, &size, "clone", &[])?;
                     let constructor = object(call, paper, "Project")?;
-                    handle(call.construct(&constructor, &[size])?, "Project")?
+                    handle(call.construct(&constructor, &[size, Value::Bool(false)])?, "Project")?
                 }
                 None => {
                     let project = object(call, &scope.0, "project")?;
