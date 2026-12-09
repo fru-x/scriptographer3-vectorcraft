@@ -521,7 +521,10 @@ fn add_project<E: Engine>(
             Some(size) => {
                 let size = method(call, &size, "clone", &[])?;
                 let constructor = object(call, &paper, "Project")?;
-                handle(call.construct(&constructor, &[size])?, "Project")?
+                // Made in the background, so the active project stays active: only `bind` switches.
+                let options = call.new_object()?;
+                call.set(&options, "activate", &Value::Bool(false))?;
+                handle(call.construct(&constructor, &[size, Value::Js(options)])?, "Project")?
             }
             None => {
                 let project = object(call, scope.handle(), "project")?;
