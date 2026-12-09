@@ -147,12 +147,18 @@ fn writes_guides_and_clip_masks<E: Engine>() {
     assert_eq!(is(&children[0]), (false, true));
 }
 
-/// Dashes scripts set are the stroke's, and go with an empty dash array.
+/// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.
 fn writes_dashes<E: Engine>() {
     let (mut s, a, _) = document();
-    let dash = |s: &Session| node(s, a).appearance.stroke().unwrap().dash.clone().map(|d| (d.pattern, d.offset));
+    let dash = |s: &Session| node(s, a).appearance.stroke().unwrap().dash.clone().map(|d| (d.pattern, d.offset, d.align_corners));
     run::<E>(&mut s, "var path = project.activeLayer.firstChild\npath.strokeColor = 'black'\npath.dashArray = [4, 2]\npath.dashOffset = 1");
-    assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0)));
+    assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0, false)));
+    let output = run::<E>(&mut s, "var path = project.activeLayer.firstChild\nconsole.log(path.dashAlignment)\npath.dashAlignment = 'corners'");
+    assert_eq!(output, ["exact"]);
+    assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0, true)));
+    let output = run::<E>(&mut s, "var path = project.activeLayer.firstChild\nconsole.log(path.dashAlignment)\npath.dashAlignment = 'exact'");
+    assert_eq!(output, ["corners"], "read back from the document");
+    assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0, false)));
     run::<E>(&mut s, "project.activeLayer.firstChild.dashArray = []");
     assert_eq!(dash(&s), None);
 }
