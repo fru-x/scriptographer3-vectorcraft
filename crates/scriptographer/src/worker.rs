@@ -113,6 +113,9 @@ pub enum Reply {
         /// The layer the script made the project's active one, when it isn't the document's current
         /// layer: the document's to make current.
         layer: Option<NodeId>,
+        /// The artboard the script made the project's active one, by its id: the document's to
+        /// make active.
+        artboard: Option<u32>,
     },
 }
 
@@ -311,6 +314,7 @@ impl<E: Engine> Script<E> {
             overlay,
             view,
             layer,
+            artboard: self.runtime.chosen_artboard(),
         }
     }
 }
@@ -359,6 +363,7 @@ impl Worker {
                             overlay: None,
                             view: None,
                             layer: None,
+                            artboard: None,
                         });
                         return;
                     }

@@ -22,8 +22,6 @@ pub use scriptographer_runtime::*;
 struct State<H> {
     /// The documents the projects read from ([`Documents::bind`]).
     binding: binding::Binding<H>,
-    /// Paper.js's `Rectangle`, for `project.artboards`.
-    rectangle: Option<H>,
     /// Paper.js's `Base`, for the art the app's effects draw.
     base: Option<H>,
     /// The effects the scripts define.
@@ -32,7 +30,7 @@ struct State<H> {
 
 impl<H> Default for State<H> {
     fn default() -> Self {
-        Self { binding: Default::default(), rectangle: None, base: None, script_effects: Default::default() }
+        Self { binding: Default::default(), base: None, script_effects: Default::default() }
     }
 }
 
