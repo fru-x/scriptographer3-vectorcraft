@@ -44,7 +44,7 @@ pub(crate) struct Change<H> {
     class: String,
 }
 
-impl<H: Clone> Change<H> {
+impl<H: Clone + 'static> Change<H> {
     pub(crate) fn read(call: &mut dyn Call<H>, item: H, flags: u32, reordered: bool) -> Result<Self, Error> {
         let key = match call.get(&item, "key")? {
             Value::Number(n) if n.is_finite() && n >= 0.0 => Some(NodeId(n as u64)),
@@ -61,7 +61,7 @@ impl<H: Clone> Change<H> {
 
 /// The compound path with a key that `change` is a change of: a change of its children, or of a path
 /// without a key in it.
-fn compound_owner<H: Clone>(call: &mut dyn Call<H>, change: &Change<H>) -> Result<Option<(NodeId, H)>, Error> {
+fn compound_owner<H: Clone + 'static>(call: &mut dyn Call<H>, change: &Change<H>) -> Result<Option<(NodeId, H)>, Error> {
     if change.class == "CompoundPath" && change.flags & change::CHILDREN != 0 {
         return Ok(change.key.map(|id| (id, change.item.clone())));
     }
@@ -77,7 +77,7 @@ fn compound_owner<H: Clone>(call: &mut dyn Call<H>, change: &Change<H>) -> Resul
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
 /// when they change nothing.
-pub(crate) fn patch<H: Clone>(
+pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
     doc: &Arc<Document>,
@@ -226,7 +226,7 @@ pub(crate) fn patch<H: Clone>(
 /// Gives each new definition of `definitions`, which have no key yet, its name in the document and
 /// its key: the name it has, or "New Symbol" or "New Pattern", numbered where the document or an
 /// earlier one has it. Returns the keys.
-fn create<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<Vec<String>, Error> {
+fn create<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<Vec<String>, Error> {
     let mut created: Vec<String> = Vec::new();
     for definition in definitions {
         if matches!(call.get(definition, "key")?, Value::String(_)) {
@@ -254,7 +254,7 @@ fn create<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -
 /// The patch's `patterns` and `symbols` for `definitions`, all with their keys. Their art goes in
 /// whole, as Paper.js has it. Paper.js places a pattern's art by the colour's matrix alone, and
 /// VectorCraft from the tile's origin, so the art moves by the origin of the document's tile.
-fn written_definitions<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
+fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
     let (mut patterns, mut symbols) = (Vec::new(), Vec::new());
     for definition in definitions {
         let Value::String(key) = call.get(definition, "key")? else { continue };
@@ -290,7 +290,7 @@ fn written_definitions<H: Clone>(call: &mut dyn Call<H>, doc: &Document, definit
 
 /// A pattern's tiling as a patch gives it: its tile type, overlap, and the tile at `origin`, or
 /// the spacing around the art for a tile sized to it, the size Paper.js gives a tile without one.
-fn written_tiling<H: Clone>(
+fn written_tiling<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     definition: &H,
     existing: Option<&PatternDef>,
@@ -358,7 +358,7 @@ struct News<H> {
     images: Vec<ImageBlob>,
 }
 
-impl<H: Clone> News<H> {
+impl<H: Clone + 'static> News<H> {
     /// Inserts `item` into `parent` (an id, `null` or `{new: k}`) at `index`, and a group's or
     /// layer's new children after it. The children it holds, new or already in the document, are
     /// its order list, so objects a script moved into a new group keep their ids. Returns its index
@@ -421,7 +421,7 @@ impl<H: Clone> News<H> {
 
 /// The node of the new `item`, without its children, and whether it's a container, whose children
 /// go in after it.
-fn container_node<H: Clone>(call: &mut dyn Call<H>, item: &H, images: &mut Vec<ImageBlob>) -> Result<(bool, Node), Error> {
+fn container_node<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H, images: &mut Vec<ImageBlob>) -> Result<(bool, Node), Error> {
     if matches!(call.get(item, "className")?, Value::String(class) if class == "Raster") {
         let mut image =
             ImageObject { key: String::new(), width: 0, height: 0, xf: Affine::IDENTITY, link: None, placement: Default::default(), pixels: None };
@@ -459,7 +459,7 @@ fn container_node<H: Clone>(call: &mut dyn Call<H>, item: &H, images: &mut Vec<I
 }
 
 /// Gives `image` the raster's pixels, embedded, as a PNG of its size, which it returns.
-fn write_pixels<H: Clone>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageObject) -> Result<ImageBlob, Error> {
+fn write_pixels<H: Clone + 'static>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageObject) -> Result<ImageBlob, Error> {
     if number(call.get(raster, "width")?) * number(call.get(raster, "height")?) == 0.0 {
         return Err(Error::Script("it has no pixels".into()));
     }
@@ -476,7 +476,7 @@ fn write_pixels<H: Clone>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageO
 }
 
 /// `raster.linked`: the `file://` URL of the file the raster's image is linked to.
-fn linked<H: Clone>(call: &mut dyn Call<H>, raster: &H) -> Result<Option<String>, Error> {
+fn linked<H: Clone + 'static>(call: &mut dyn Call<H>, raster: &H) -> Result<Option<String>, Error> {
     Ok(match call.get(raster, "linked")? {
         Value::String(url) => Some(url),
         _ => None,
@@ -484,7 +484,7 @@ fn linked<H: Clone>(call: &mut dyn Call<H>, raster: &H) -> Result<Option<String>
 }
 
 /// Is `item` a raster whose image is still loading?
-fn is_loading<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
+fn is_loading<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
     if !matches!(call.get(item, "className")?, Value::String(class) if class == "Raster") || matches!(call.get(item, "loaded")?, Value::Bool(true)) {
         return Ok(false);
     }
@@ -496,7 +496,7 @@ fn is_loading<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error>
 
 /// Gives `image` the transform of the raster's matrix, unless it's the one it has but for the
 /// precision of floats.
-fn write_matrix<H: Clone>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageObject) -> Result<(), Error> {
+fn write_matrix<H: Clone + 'static>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageObject) -> Result<(), Error> {
     let matrix = crate::handle(call.get(raster, "matrix")?, "matrix")?;
     let mut values = [0.0; 6];
     for (value, key) in values.iter_mut().zip(["a", "b", "c", "d", "tx", "ty"]) {
@@ -516,12 +516,12 @@ const UNWRITTEN: &str = "_unwritten";
 /// document's: its children go whole.
 const HOLDS_UNWRITTEN: &str = "_holdsUnwritten";
 
-fn is_unwritten<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
+fn is_unwritten<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
     Ok(matches!(call.get(item, UNWRITTEN)?, Value::Bool(true)))
 }
 
 /// Marks the container of `item`, which the document can't hold, wherever the script puts it.
-fn hold_unwritten<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<(), Error> {
+fn hold_unwritten<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<(), Error> {
     if let Value::Js(parent) = call.get(item, "parent")? {
         call.set(&parent, HOLDS_UNWRITTEN, &Value::Bool(true))?;
     }
@@ -533,7 +533,7 @@ fn is_text(class: &str) -> bool {
 }
 
 /// The text items of the story of the text item `item`, in order.
-fn story_items<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<Vec<H>, Error> {
+fn story_items<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Vec<H>, Error> {
     let story = object(call, item, "story")?;
     let items = object(call, &story, "textItems")?;
     let count = number(call.get(&items, "length")?) as usize;
@@ -541,7 +541,7 @@ fn story_items<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<Vec<H>, Err
 }
 
 /// Where the text item `item` is in its story.
-fn link<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<text::Link, Error> {
+fn link<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<text::Link, Error> {
     let items = story_items(call, item)?;
     let Some(first) = items.first().filter(|_| items.len() > 1) else {
         return Ok(text::Link::Alone);
@@ -552,7 +552,7 @@ fn link<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<text::Link, Error>
 
 /// The patch's `threads`: the stories of the text items `texts` and of the new text items, each
 /// its items in order (keys, or `{new: k}`), where that differs from the document's threads.
-fn threads<H: Clone>(call: &mut dyn Call<H>, doc: &Document, texts: &[H], news: &News<H>) -> Result<Vec<Json>, Error> {
+fn threads<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, texts: &[H], news: &News<H>) -> Result<Vec<Json>, Error> {
     let mut items = texts.to_vec();
     for item in &news.inserted {
         if matches!(call.get(item, "className")?, Value::String(class) if is_text(&class)) {
@@ -598,7 +598,7 @@ fn is_project<H>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
 
 /// The item's JSON, as `exportJSON()` gives it, with the gradients it shares through its
 /// dictionary in place.
-pub(crate) fn export<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
+pub(crate) fn export<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
     let json = exported(call, item)?;
     Ok(match json.as_array().map(Vec::as_slice) {
         Some([Json::Array(dictionary), item]) if dictionary.first().and_then(Json::as_str) == Some("dictionary") => {
@@ -609,13 +609,14 @@ pub(crate) fn export<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<Json,
     })
 }
 
-/// A Paper.js object's own JSON, `exportJSON()` parsed, its numbers rounded to 12 decimals: past
+/// A Paper.js object's own JSON, the scope's `exportJSON()` parsed, its numbers rounded to 12 decimals: past
 /// what a document holds, unlike the 5 Paper.js writes by default, but short of the noise of float
 /// arithmetic (`0.19999999999999998`).
-pub(crate) fn exported<H: Clone>(call: &mut dyn Call<H>, object: &H) -> Result<Json, Error> {
+pub(crate) fn exported<H: Clone + 'static>(call: &mut dyn Call<H>, object: &H) -> Result<Json, Error> {
+    let paper = crate::paper(call)?;
     let options = call.new_object()?;
     call.set(&options, "precision", &Value::Number(12.0))?;
-    match method(call, object, "exportJSON", &[Value::Js(options)])? {
+    match method(call, &paper, "exportJSON", &[Value::Js(object.clone()), Value::Js(options)])? {
         Value::String(json) => serde_json::from_str(&json).map_err(|e| Error::Script(format!("exportJSON(): {e}"))),
         _ => Err(Error::Script("exportJSON() didn't return a string".into())),
     }
@@ -640,7 +641,7 @@ fn node_json(node: &Node) -> Result<Json, Error> {
 /// The node `original` with the item's changes: content for paths and compound paths, attributes
 /// for everything, or `None` when that's the node as it is. Containers send no children, so they
 /// keep theirs. Text is written as [`text::written`] says, by where it is in its story.
-fn replaced<H: Clone>(
+fn replaced<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     doc: &Document,
     original: &Node,
@@ -768,7 +769,7 @@ fn children_key(node: &Node) -> &'static str {
 
 /// The attributes of an item Paper.js doesn't export whole: opacity, blend mode, text wrap, effects
 /// and data.
-fn attributes<H: Clone>(call: &mut dyn Call<H>, item: &H) -> Result<Map<String, Json>, Error> {
+fn attributes<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Map<String, Json>, Error> {
     let mut props = Map::new();
     if let Value::Number(opacity) = call.get(item, "opacity")? {
         props.insert("opacity".into(), json!(opacity));
