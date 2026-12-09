@@ -12,7 +12,7 @@ use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
-use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime};
+use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
 
 /// A session with one layer holding two rectangles, a (bottom) and b.
 fn document() -> (Session, NodeId, NodeId) {
@@ -24,13 +24,31 @@ fn document() -> (Session, NodeId, NodeId) {
     (s, a, b)
 }
 
+/// The session's open documents, as the app sends them with each run.
+fn open_documents(s: &Session) -> Vec<OpenDocument> {
+    s.documents()
+        .iter()
+        .map(|st| OpenDocument {
+            uid: st.uid,
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
+        })
+        .collect()
+}
+
+/// Catches the runtime up with the session's documents, the active one active, as a run does.
+fn catch_up<E: Engine>(s: &Session, runtime: &mut Runtime<E>, scope: &Scope<E::Handle>) {
+    let st = s.active().unwrap();
+    runtime.set_documents(scope, open_documents(s)).unwrap();
+    runtime.bind(scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+}
+
 /// Runs `script` on the session's document and applies what it changed, as the app does.
 fn run<E: Engine>(s: &mut Session, script: &str) -> Vec<String> {
-    let st = s.active().unwrap();
-    let (doc, selection) = (st.doc.clone(), st.selection.clone());
     let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
-    runtime.bind(&scope, st.uid, doc, selection).unwrap();
+    catch_up(s, &mut runtime, &scope);
     runtime.execute(&scope, script).unwrap();
     for patch in runtime.take_patches().unwrap() {
         s.execute("document.patch", &patch.params).unwrap();
@@ -511,10 +529,9 @@ fn the_apps_selection_reaches_the_script<E: Engine>() {
 fn artboards_and_the_active_one<E: Engine>() {
     let (mut s, _, _) = document();
     s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
-    let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
-    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    catch_up(&s, &mut runtime, &scope);
     runtime.set_artboard(1);
     runtime
         .execute(
@@ -529,28 +546,120 @@ fn artboards_and_the_active_one<E: Engine>() {
     );
 }
 
+/// The artboards of the session's document: names and rectangles as `[x, y, width, height]`.
+fn artboards(s: &Session) -> Vec<(String, [f64; 4])> {
+    let doc = &s.active().unwrap().doc;
+    doc.artboards.iter().map(|a| (a.name.clone(), [a.rect.x0, a.rect.y0, a.rect.width(), a.rect.height()])).collect()
+}
+
+/// A script's artboards read back as it changed them, go back as one undo step with its other
+/// changes, and stay the same artboards after, which then read as the app changes them.
+fn scripts_add_change_and_remove_artboards<E: Engine>() {
+    let (mut s, a, _) = document();
+    s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
+    let before = s.execute("document.json", &json!({})).unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    let mut turn = |s: &mut Session, script: &str| {
+        catch_up(s, &mut runtime, &scope);
+        runtime.execute(&scope, script).unwrap();
+        for patch in runtime.take_patches().unwrap() {
+            let result = s.execute("document.patch", &patch.params).unwrap();
+            let st = s.active().unwrap();
+            runtime.apply_ids(patch, &result, st.doc.clone(), st.selection.clone(), false).unwrap();
+        }
+        runtime.take_output()
+    };
+    let output = turn(
+        &mut s,
+        &format!(
+            "var [first, second] = project.artboards\n\
+             first.name = 'Cover'\n\
+             second.bounds = [500, 200, 200, 100]\n\
+             var added = globalThis.added = project.addArtboard({{ bounds: [0, 400, 50, 50] }})\n\
+             console.log(project.artboards.map(a => a.name).join(), added.index, second.bounds.y)\n\
+             second.remove()\n\
+             console.log(project.artboards.length, added.index)\n\
+             project.getItemByKey({}).fillColor = 'red'",
+            a.0
+        ),
+    );
+    assert_eq!(output, ["Cover,Artboard 2,Artboard 3 2 200", "2 1"]);
+    assert_eq!(artboards(&s), [("Cover".into(), [0.0, 0.0, 400.0, 300.0]), ("Artboard 3".into(), [0.0, 400.0, 50.0, 50.0])]);
+
+    s.execute("artboard.setProps", &json!({"index": 1, "name": "Renamed"})).unwrap();
+    assert_eq!(turn(&mut s, "console.log(added.name, added.index)"), ["Renamed 1"]);
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("document.json", &json!({})).unwrap(), before, "one undo step undoes the script");
+}
+
+/// Changes taken again before the app applied their patch, as on the web, go back once.
+fn artboard_changes_go_back_once<E: Engine>() {
+    let (mut s, _, _) = document();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    catch_up(&s, &mut runtime, &scope);
+    runtime.execute(&scope, "project.addArtboard({ bounds: [0, 400, 50, 50] })").unwrap();
+    let patches = runtime.take_patches().unwrap();
+    assert_eq!(patches.len(), 1);
+    runtime.execute(&scope, "project.artboards[0].name = 'Cover'").unwrap();
+    let again = runtime.take_patches().unwrap();
+    assert_eq!(again[0].params["artboards"], json!([{"id": s.active().unwrap().doc.artboards[0].id, "name": "Cover"}]), "only the rename");
+    for patch in [&patches[0], &again[0]] {
+        s.execute("document.patch", &patch.params).unwrap();
+    }
+    assert_eq!(artboards(&s).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Cover", "Artboard 2"]);
+}
+
+/// What the app keeps an artboard from: a lock, read as `locked`, and sides it can't take.
+fn artboards_keep_to_the_apps_rules<E: Engine>() {
+    let (mut s, _, _) = document();
+    s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
+    s.execute("artboard.setProps", &json!({"index": 1, "locked": true})).unwrap();
+    let output = run::<E>(
+        &mut s,
+        "var [first, second] = project.artboards\n\
+         console.log(first.locked, second.locked)\n\
+         try { second.bounds = [0, 0, 10, 10] } catch (e) { console.log(e.message) }\n\
+         try { first.bounds = [0, 0, 1e9, 10] } catch (e) { console.log(e.message) }\n\
+         second.name = 'Kept'",
+    );
+    assert_eq!(output[0], "false true");
+    assert!(output[1].contains("locked"), "{}", output[1]);
+    assert!(output[2].contains("at most"), "{}", output[2]);
+    assert_eq!(artboards(&s)[1], ("Kept".into(), [500.0, 0.0, 200.0, 100.0]));
+}
+
+/// The artboard a script makes active goes to the app, by its id.
+fn scripts_choose_the_active_artboard<E: Engine>() {
+    let (mut s, _, _) = document();
+    s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100})).unwrap();
+    let second = s.active().unwrap().doc.artboards[1].id;
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    catch_up(&s, &mut runtime, &scope);
+    runtime.set_artboard(0);
+    runtime.execute(&scope, "console.log(project.activeArtboard.index)").unwrap();
+    assert_eq!(runtime.chosen_artboard(), None, "reading it chooses nothing");
+    runtime.execute(&scope, "project.activeArtboard = project.artboards[1]\nconsole.log(project.activeArtboard.index)").unwrap();
+    assert_eq!(runtime.take_output(), ["0", "1"]);
+    assert_eq!(runtime.chosen_artboard(), Some(second));
+    runtime.set_artboard(0);
+    assert_eq!(runtime.chosen_artboard(), None, "until the app sets its own");
+}
+
 fn projects_are_the_open_documents<E: Engine>() {
     let (mut s, _, _) = document();
     let path = std::env::temp_dir().join(format!("scriptographer-documents-{}.vectorcraft", std::process::id()));
     s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
     s.execute("file.new", &json!({"width": 200, "height": 100})).unwrap();
     s.execute("shape.rectangle", &json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap();
-    let documents = s
-        .documents()
-        .iter()
-        .map(|st| OpenDocument {
-            uid: st.uid,
-            doc: st.doc.clone(),
-            selection: st.selection.clone(),
-            file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
-        })
-        .collect::<Vec<_>>();
     let names: Vec<String> = s.documents().iter().map(|st| st.title()).collect();
-    let st = s.active().unwrap();
     let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
-    runtime.set_documents(&scope, documents).unwrap();
-    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    catch_up(&s, &mut runtime, &scope);
     runtime
         .execute(
             &scope,
@@ -2285,6 +2394,26 @@ macro_rules! engine_tests {
             #[test]
             fn artboards_and_the_active_one() {
                 super::artboards_and_the_active_one::<$engine>();
+            }
+
+            #[test]
+            fn scripts_add_change_and_remove_artboards() {
+                super::scripts_add_change_and_remove_artboards::<$engine>();
+            }
+
+            #[test]
+            fn artboard_changes_go_back_once() {
+                super::artboard_changes_go_back_once::<$engine>();
+            }
+
+            #[test]
+            fn artboards_keep_to_the_apps_rules() {
+                super::artboards_keep_to_the_apps_rules::<$engine>();
+            }
+
+            #[test]
+            fn scripts_choose_the_active_artboard() {
+                super::scripts_choose_the_active_artboard::<$engine>();
             }
 
             #[test]

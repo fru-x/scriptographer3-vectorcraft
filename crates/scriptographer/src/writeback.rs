@@ -1,6 +1,7 @@
 //! Paper.js's change log as a `document.patch`: removed items are removed, new items inserted,
 //! changed items replaced, and a container whose children changed gets its new order. Patterns
-//! and symbols a script changed or made go back as the patch's `patterns` and `symbols`.
+//! and symbols a script changed or made go back as the patch's `patterns` and `symbols`, and the
+//! artboards it changed as its `artboards`.
 //!
 //! A changed path goes back through the node it came from: only what a script changed is written,
 //! so what Paper.js can't show (more fills and strokes, gradient midpoints, corner and smooth anchors)
@@ -82,6 +83,7 @@ pub(crate) fn patch<H: Clone>(
     doc: &Arc<Document>,
     changes: Vec<Change<H>>,
     definitions: &[H],
+    artboards: Vec<Json>,
 ) -> Result<Option<Patch<H>>, Error> {
     // New definitions get their keys before the items that use them are exported, so they refer
     // to them by key:
@@ -208,6 +210,7 @@ pub(crate) fn patch<H: Clone>(
         ("replace", replace),
         ("order", order),
         ("threads", threads),
+        ("artboards", artboards),
     ] {
         if !list.is_empty() {
             params.insert(key.into(), Json::Array(list));
