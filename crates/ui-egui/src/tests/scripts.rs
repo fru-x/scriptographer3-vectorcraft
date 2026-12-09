@@ -1126,6 +1126,35 @@ fn a_failing_init_script_marks_its_folder_and_a_successful_one_clears_it() {
     assert!(!failed.contains_key(&bad), "a successful rerun clears the mark: {failed:?}");
 }
 
+/// Two `__init__` scripts failing in one folder: its tooltip says which failed and why, each one,
+/// not just the first the panel meets.
+#[test]
+fn a_folder_with_two_failing_init_scripts_lists_both() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("init-error-many");
+    std::fs::create_dir(folder.0.join("Bad")).unwrap();
+    let js = folder.0.join("Bad").join("__init__.js");
+    let pjs = folder.0.join("Bad").join("__init__.pjs");
+    std::fs::write(&js, "throw new Error('boom')").unwrap();
+    std::fs::write(&pjs, "throw new Error('bang')").unwrap();
+    app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
+    crate::scripts::frame(&mut app, &egui::Context::default(), 0.0);
+
+    let bad = folder.0.join("Bad");
+    let failed: Vec<(std::path::PathBuf, String)> = app
+        .scripts
+        .failed_inits()
+        .iter()
+        .filter(|(path, _)| path.parent() == Some(bad.as_path()))
+        .map(|(path, error)| (path.clone(), error.clone()))
+        .collect();
+    assert_eq!(failed.len(), 2, "both failures are kept, one per file: {failed:?}");
+
+    let tooltip = crate::panels::scriptographer::init_failures_tooltip(&failed);
+    assert!(tooltip.contains("__init__.js:") && tooltip.contains("boom"), "{tooltip}");
+    assert!(tooltip.contains("__init__.pjs:") && tooltip.contains("bang"), "{tooltip}");
+}
+
 #[test]
 fn an_init_that_fails_after_the_wait_still_marks_its_folder() {
     let (mut app, _) = app();

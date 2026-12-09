@@ -109,7 +109,11 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                 let mut rows = Vec::new();
                 flatten(entries, 0, &open, &mut rows);
                 for (depth, entry) in rows {
-                    let failed_init = failed_inits.iter().find(|(p, _)| p.parent() == Some(entry.path.as_path())).map(|(_, e)| e.clone());
+                    let failed_init: Vec<(PathBuf, String)> = failed_inits
+                        .iter()
+                        .filter(|(p, _)| p.parent() == Some(entry.path.as_path()))
+                        .map(|(p, e)| (p.clone(), e.clone()))
+                        .collect();
                     let state = Row {
                         selected: selected.as_deref() == Some(&entry.path),
                         focused,
@@ -285,8 +289,8 @@ struct Row {
     active: bool,
     /// The keys moved the selection here: the tree scrolls to it.
     scroll: bool,
-    /// The error of an `__init__` script in this folder that failed to start.
-    failed_init: Option<String>,
+    /// The `__init__` scripts in this folder that failed to start, with their errors.
+    failed_init: Vec<(PathBuf, String)>,
 }
 
 fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, running, active, scroll, failed_init }: Row) -> Option<Action> {
@@ -311,7 +315,7 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
             if toggle.clicked() {
                 action = Some(Action::Toggle);
             }
-            ("folder-open", if failed_init.is_some() { t.error } else { t.icon })
+            ("folder-open", if failed_init.is_empty() { t.icon } else { t.error })
         }
         EntryKind::Script { tool } => (if *tool { "dc-scriptographer-tool" } else { "file-code" }, t.icon),
     };
@@ -324,13 +328,13 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
     let color = if running { t.accent } else { t.text_strong };
     let name_pos = egui::pos2(x + 36.0, rect.center().y);
     ui.painter().text(name_pos, Align2::LEFT_CENTER, &entry.name, FontId::proportional(12.5), color);
-    let resp = if let Some(err) = &failed_init {
+    let resp = if failed_init.is_empty() {
+        resp
+    } else {
         let galley = ui.painter().layout_no_wrap(entry.name.clone(), FontId::proportional(12.5), color);
         let warn = egui::Rect::from_center_size(egui::pos2(name_pos.x + galley.size().x + 10.0, rect.center().y), vec2(10.0, 10.0));
         icons::paint(ui, "triangle", warn, t.error);
-        resp.on_hover_text(format!("{err}\n{}", tl!("See the console.")))
-    } else {
-        resp
+        resp.on_hover_text(init_failures_tooltip(&failed_init))
     };
     if action.is_none() {
         if resp.double_clicked() {
@@ -343,6 +347,21 @@ fn row(ui: &mut Ui, depth: usize, entry: &Entry, Row { selected, focused, open, 
         }
     }
     action
+}
+
+/// The tooltip of a folder whose `__init__` scripts failed: the error of the one, or each one's
+/// after its file name when several did, and where the rest is.
+pub(crate) fn init_failures_tooltip(failed: &[(PathBuf, String)]) -> String {
+    let mut lines: Vec<String> = Vec::with_capacity(failed.len() + 1);
+    match failed {
+        [(_, error)] => lines.push(error.clone()),
+        many => lines.extend(many.iter().map(|(path, error)| {
+            let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            format!("{name}: {error}")
+        })),
+    }
+    lines.push(tl!("See the console.").to_owned());
+    lines.join("\n")
 }
 
 /// Asks for a scripts folder and adds it, named after it.
