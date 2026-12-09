@@ -868,7 +868,7 @@ fn the_scripts_folder_is_listed_again_when_the_app_comes_to_the_front() {
         let mut out = ctx.run_ui(egui::RawInput { focused, ..Default::default() }, |ui| crate::scripts::frame(app, ui.ctx(), 0.0));
         out.textures_delta.clear();
     };
-    let scripts = |app: &mut VectorcraftApp| match &app.scripts.tree(&folders, false)[0].kind {
+    let scripts = |app: &mut VectorcraftApp| match &app.scripts.tree(&folders, false, None)[0].kind {
         crate::scripts::EntryKind::Folder(children) => children.len(),
         _ => 0,
     };
@@ -890,11 +890,15 @@ fn listing_the_scripts_again_reads_only_the_ones_that_changed() {
     std::fs::write(folder.0.join("plain.js"), "console.log('hi')").unwrap();
     std::fs::write(folder.0.join("tool.js"), "function onMouseDown() {}").unwrap();
     let folders = [folder.script_folder("Mine")];
-    let listed = |app: &mut VectorcraftApp| match &app.scripts.tree(&folders, true)[0].kind {
-        crate::scripts::EntryKind::Folder(children) => {
-            children.iter().map(|c| (c.name.clone(), matches!(c.kind, crate::scripts::EntryKind::Script { tool: true }))).collect::<Vec<_>>()
+    let listed = |app: &mut VectorcraftApp| {
+        app.scripts.tree(&folders, true, None);
+        app.scripts.wait_tool_scan();
+        match &app.scripts.tree(&folders, false, None)[0].kind {
+            crate::scripts::EntryKind::Folder(children) => {
+                children.iter().map(|c| (c.name.clone(), matches!(c.kind, crate::scripts::EntryKind::Script { tool: true }))).collect::<Vec<_>>()
+            }
+            _ => panic!(),
         }
-        _ => panic!(),
     };
     let marks = [("plain.js".to_owned(), false), ("tool.js".to_owned(), true)];
     assert_eq!(listed(&mut app), marks);
@@ -904,6 +908,32 @@ fn listing_the_scripts_again_reads_only_the_ones_that_changed() {
     std::fs::write(folder.0.join("plain.js"), "function onKeyDown() {}").unwrap();
     assert_eq!(listed(&mut app), [("plain.js".to_owned(), true), ("tool.js".to_owned(), true)], "the edit shows");
     assert_eq!(app.scripts.tool_reads(), 3, "only the changed one is read");
+}
+
+/// The first listing must read no script to tell tools apart: reading and parsing every
+/// script is what blocked the panel on a large folder, so it happens afterwards, off the
+/// UI thread.
+#[test]
+fn the_first_listing_reads_no_scripts_to_tell_tools_apart() {
+    let (mut app, _) = app();
+    let folder = TempFolder::new("tool-scan-first");
+    std::fs::write(folder.0.join("plain.js"), "console.log('hi')").unwrap();
+    std::fs::write(folder.0.join("tool.js"), "function onMouseDown() {}").unwrap();
+    let folders = [folder.script_folder("Mine")];
+    let expected = [("plain.js".to_owned(), false), ("tool.js".to_owned(), true)];
+    let marks = |app: &mut VectorcraftApp| match &app.scripts.tree(&folders, false, None)[0].kind {
+        crate::scripts::EntryKind::Folder(children) => {
+            children.iter().map(|c| (c.name.clone(), matches!(c.kind, crate::scripts::EntryKind::Script { tool: true }))).collect::<Vec<_>>()
+        }
+        _ => panic!(),
+    };
+    let _ = marks(&mut app);
+    assert_eq!(app.scripts.tool_reads(), 0, "the first listing reads no script");
+    app.scripts.wait_tool_scan();
+    assert_eq!(marks(&mut app), expected, "once read off the UI thread, the tool shows");
+    assert_eq!(app.scripts.tool_reads(), 2, "both read, once");
+    assert_eq!(marks(&mut app), expected, "listed again");
+    assert_eq!(app.scripts.tool_reads(), 2, "and not again");
 }
 
 /// A folder for a test, removed when dropped.
@@ -935,7 +965,7 @@ fn script_folders_are_the_roots_of_the_tree() {
     let (a, b, hidden) = (TempFolder::new("roots-a"), TempFolder::new("roots-b"), TempFolder::new("roots-hidden"));
     let mut folders = vec![b.script_folder("Second"), a.script_folder("First"), hidden.script_folder("Hidden")];
     folders[2].visible = false;
-    let names: Vec<String> = app.scripts.tree(&folders, false).iter().map(|e| e.name.clone()).collect();
+    let names: Vec<String> = app.scripts.tree(&folders, false, None).iter().map(|e| e.name.clone()).collect();
     assert_eq!(names, ["Second", "First"]);
 }
 
@@ -1046,7 +1076,9 @@ fn init_scripts_run_by_themselves() {
     assert!(app.scripts.log().iter().any(|l| l.text == "ready"));
     crate::scripts::frame(&mut app, &egui::Context::default(), 0.1);
     assert_eq!(app.scripts.log().iter().filter(|l| l.text == "ready").count(), 1, "once");
-    let crate::scripts::EntryKind::Folder(children) = &app.scripts.tree(&app.ui.scriptographer_folders.clone(), false)[0].kind else { panic!() };
+    let crate::scripts::EntryKind::Folder(children) = &app.scripts.tree(&app.ui.scriptographer_folders.clone(), false, None)[0].kind else {
+        panic!()
+    };
     let names: Vec<&str> = children.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Tools", "a.js"], "and the Tools folder shows no __init__");
 }

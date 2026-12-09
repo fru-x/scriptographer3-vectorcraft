@@ -105,7 +105,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             egui::ScrollArea::vertical().id_salt("scriptographer-tree").auto_shrink([false, false]).show(ui, |ui| {
                 let focused = super::key_panel(app) == Some(ID);
                 let failed_inits = app.scripts.failed_inits().clone();
-                let entries = app.scripts.tree(&folders, false);
+                let entries = app.scripts.tree(&folders, false, Some(ui.ctx()));
                 let mut rows = Vec::new();
                 flatten(entries, 0, &open, &mut rows);
                 for (depth, entry) in rows {
@@ -195,7 +195,7 @@ pub(crate) fn keys(app: &mut VectorcraftApp, ctx: &egui::Context) {
     let mut open: BTreeSet<PathBuf> = pstate(ctx, OPEN);
     let rows: Vec<(PathBuf, bool)> = {
         let mut rows = Vec::new();
-        flatten(app.scripts.tree(&folders, false), 0, &open, &mut rows);
+        flatten(app.scripts.tree(&folders, false, Some(ctx)), 0, &open, &mut rows);
         rows.into_iter().map(|(_, entry)| (entry.path.clone(), matches!(entry.kind, EntryKind::Folder(_)))).collect()
     };
     let at = selected.as_ref().and_then(|s| rows.iter().position(|(p, _)| p == s));
