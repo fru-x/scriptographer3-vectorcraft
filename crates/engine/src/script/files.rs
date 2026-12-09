@@ -848,16 +848,18 @@ impl Disk {
         if moved || std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(ACCESS_DENIED);
         }
-        // The file stays changed until its bytes are written, so the run's end tries it again. Once
-        // it is opened its old bytes are gone, so a write that then fails names it in the report too.
-        let mut out = std::fs::File::create(&real).map_err(|_| WRITE_FAILED)?;
-        let written = std::io::Write::write_all(&mut out, &file.bytes).is_ok();
+        // The file stays changed until its bytes are written, so the run's end tries it again. The
+        // bytes go to a file beside it and replace it whole, so a write that fails partway leaves
+        // the file as it was and names nothing as written.
         #[cfg(test)]
-        let written = written && !FLUSH_WRITE_FAILS.with(std::cell::Cell::get);
+        let fails = FLUSH_WRITE_FAILS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fails = false;
+        let written = !fails && vectorcraft_format::write_atomic(&real, &file.bytes).is_ok();
         if written {
             file.dirty = false;
+            self.wrote(&real);
         }
-        self.wrote(&real);
         if written { Ok(()) } else { Err(WRITE_FAILED) }
     }
 
@@ -2809,7 +2811,7 @@ thread_local! {
     /// Tests: what the next `createAlias` does with the real path of its link, after looking it up
     /// and before making the link.
     pub(crate) static BEFORE_ALIAS_LINK: std::cell::RefCell<Option<AliasHook>> = const { std::cell::RefCell::new(None) };
-    /// Tests: while set, the bytes `flush` writes fail after the file was opened for them.
+    /// Tests: while set, `flush`'s write counts as failed, and the file is not touched.
     pub(crate) static FLUSH_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: while set, `xmpWrite` fails after its checks and before it writes.
     pub(crate) static XMP_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
