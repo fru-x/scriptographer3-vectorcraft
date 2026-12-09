@@ -650,6 +650,25 @@ fn scripts_choose_the_active_artboard<E: Engine>() {
     assert_eq!(runtime.chosen_artboard(), None, "until the app sets its own");
 }
 
+/// A document the app opens gets its project without deactivating the active one: only a switch to
+/// it does.
+fn a_new_documents_project_leaves_the_active_one_active<E: Engine>() {
+    let (mut s, _, _) = document();
+    let first = s.active().unwrap().uid;
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    catch_up(&s, &mut runtime, &scope);
+    runtime.execute(&scope, "project.on('deactivate', () => console.log('left'))\nproject.on('activate', () => console.log('back'))").unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let st = s.documents().iter().find(|st| st.uid == first).unwrap();
+    runtime.set_documents(&scope, open_documents(&s)).unwrap();
+    runtime.bind(&scope, first, st.doc.clone(), st.selection.clone()).unwrap();
+    runtime.execute(&scope, "console.log(paper.projects.length, project.name)").unwrap();
+    assert_eq!(runtime.take_output(), [format!("2 {}", st.title())]);
+    catch_up(&s, &mut runtime, &scope);
+    assert_eq!(runtime.take_output(), ["left"]);
+}
+
 fn projects_are_the_open_documents<E: Engine>() {
     let (mut s, _, _) = document();
     let path = std::env::temp_dir().join(format!("scriptographer-documents-{}.vectorcraft", std::process::id()));
@@ -2414,6 +2433,11 @@ macro_rules! engine_tests {
             #[test]
             fn scripts_choose_the_active_artboard() {
                 super::scripts_choose_the_active_artboard::<$engine>();
+            }
+
+            #[test]
+            fn a_new_documents_project_leaves_the_active_one_active() {
+                super::a_new_documents_project_leaves_the_active_one_active::<$engine>();
             }
 
             #[test]
