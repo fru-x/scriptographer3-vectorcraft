@@ -1370,6 +1370,8 @@ undo step:
   the top one first).
 - `threads` links type frames, `patterns` and `symbols` add or replace definitions the objects use, and `images` adds
   image data. To give an image object other data, also `replace` it with the new content key as its `key`.
+- `artboards` changes, adds and removes artboards by their id. A locked artboard only takes a new name, and the last one
+  stays. The reply's `artboards` lists the id each new one got.
 - What a patch sends is kept within the ranges a file's is: type values out of range are put back in it, and tags
   and opacity-mask art whose ids are missing or taken get ids of their own.
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use craft_geom::Rect;
 use serde_json::{Value, json};
-use vectorcraft_doc::{Document, ImageBlob, Node, NodeId, NodeKind, Selection};
+use vectorcraft_doc::{Artboard, Document, ImageBlob, Node, NodeId, NodeKind, Selection};
 
 use super::globaledit::MeshEffect;
 use super::patterncmds::PatternOptions;
@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Patch Document",
         [],
         None,
-        "{uid, revision, identity (the document the caller's copy came from, as document.inspect or the last patch returned them: another document, or the same one after a revert, is an error, and a later revision too unless the patch carries keep), label?: undo step name (default \"Edit\"), extend?: step (the `step` an earlier patch reported: the patch adds to that undo step while it is the newest one, also once the edits after it are undone; otherwise it records its own), editLocked?: true lets the patch change locked art (for a client acting for the user, as a script does), remove?: [ids] (the last layer stays, unless the patch inserts another), replace?: [object JSON with its id (a container sent without its children keeps them; one sent with them holds only objects it held, in any order)], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out, with the removes and the containers sent with their children that hold any of it), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON], tileType?: {type: grid|brickByRow|brickByColumn|hexByColumn|hexByRow, offset?: brick offset}, overlap?: {rightInFront?: bool, bottomInFront?: bool}, hSpacing?, vSpacing?, sizeTileToArt?: bool}] (a new pattern swatch, or an existing one's with what's given replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names)} applied in that order, the images, patterns and symbols first, as one undo step; art locked when the patch starts (a locked layer, group or object with all it holds) stays as it was but for its Lock and Show flags: a patch that changes it, moves it out of its layer or group, removes it, puts anything in it or changes a thread through it is an error and changes nothing (but with editLocked); what follows other art or a definition still does: an instance shows its symbol's new art, and a dimension of removed art loses its link; during an interaction (a drag) it applies beneath it, with no undo step of its own (label and extend don't apply), leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {uid, revision, identity (the base of the next patch), ids: [the new id of each insert, null for one left out], step?: the undo step the patch recorded or added to (left out when it changed nothing, and during an interaction), skipped?: [the objects left out, and the parents whose order it left out], skippedLayers?: true (it left out the layer list's order), skippedInserts?: [the inserts left out, by index: those into a container only the interaction's preview has, and in it], skippedPatterns?: [names], skippedSymbols?: [names]}",
+        "{uid, revision, identity (the document the caller's copy came from, as document.inspect or the last patch returned them: another document, or the same one after a revert, is an error, and a later revision too unless the patch carries keep), label?: undo step name (default \"Edit\"), extend?: step (the `step` an earlier patch reported: the patch adds to that undo step while it is the newest one, also once the edits after it are undone; otherwise it records its own), editLocked?: true lets the patch change locked art (for a client acting for the user, as a script does), remove?: [ids] (the last layer stays, unless the patch inserts another), replace?: [object JSON with its id (a container sent without its children keeps them; one sent with them holds only objects it held, in any order)], insert?: [{parent: id|null|{new: k} (null: the layer list; {new: k}: the k-th insert, an earlier one), index?: position among the parent's children (bottom first; default: on top), node: object JSON as document.node returns it (its ids are replaced with new ones)}], order?: [{parent: id|null|{new: k}, children: [id|{new: k}]}] (the parent's children become exactly these, bottom first; listed objects from elsewhere move here; {new: k} places the k-th insert), threads?: [[id|{new: k}]] (each list of frames, area type or type on a path, becomes one thread, in that order, which the threads they were in lose; a list of one frame takes it out of its thread; the stories flow again), keep?: {objects: [ids], lists: [parent id|null], patterns?: [names], symbols?: [names]} (what changed since the caller's copy of the document, which the patch leaves out, with the removes and the containers sent with their children that hold any of it), patterns?: [{name, tile?: [x, y, width, height], art?: [object JSON], tileType?: {type: grid|brickByRow|brickByColumn|hexByColumn|hexByRow, offset?: brick offset}, overlap?: {rightInFront?: bool, bottomInFront?: bool}, hSpacing?, vSpacing?, sizeTileToArt?: bool}] (a new pattern swatch, or an existing one's with what's given replaced and its other options kept; a tile given turns Size Tile to Art off), symbols?: [{name, art: object JSON}] (a new symbol, or an existing one's art, in the symbol's space, replaced: its instances keep their transforms), images?: [{mime: image/…, dataBase64}] (encoded images the objects show, each kept under its content key, img and the 64-bit FNV-1a hash of its bytes in 16 hex digits, which an image object's key names), artboards?: [{id, remove: true} | {id, new?: true, name?: text ('' gives the default, Artboard N for the Nth), bounds?: [x, y, width, height]}] (each artboard by its id: removed with its guides, added at the end (new; with that id, or the next free one when the document has or had it), or changed, a move taking its guides along; an id the document no longer has is left out; a locked artboard is neither moved, resized nor removed, the last one is never removed, and a side out of range is an error)} applied in that order, the images, patterns and symbols first, as one undo step; art locked when the patch starts (a locked layer, group or object with all it holds) stays as it was but for its Lock and Show flags: a patch that changes it, moves it out of its layer or group, removes it, puts anything in it or changes a thread through it is an error and changes nothing (but with editLocked); what follows other art or a definition still does: an instance shows its symbol's new art, and a dimension of removed art loses its link; during an interaction (a drag) it applies beneath it, with no undo step of its own (label and extend don't apply), leaving out the objects, patterns and symbols the interaction changed too (what an interactive script effect drew of one of those objects as the interaction has it goes into it) → {uid, revision, identity (the base of the next patch), ids: [the new id of each insert, null for one left out], artboards?: [the id each new artboard got], step?: the undo step the patch recorded or added to (left out when it changed nothing, and during an interaction), skipped?: [the objects left out, and the parents whose order it left out], skippedLayers?: true (it left out the layer list's order), skippedInserts?: [the inserts left out, by index: those into a container only the interaction's preview has, and in it], skippedPatterns?: [names], skippedSymbols?: [names]}",
         has_doc,
         patch
     )]
@@ -55,6 +55,7 @@ struct Ops {
     patterns: Vec<PatternEntry>,
     symbols: Vec<(String, Node)>,
     images: Vec<ImageBlob>,
+    artboards: Vec<ArtboardEntry>,
     /// The inserts left out ([`leave_out`]): the others keep their `{new: k}`.
     dropped: HashSet<usize>,
     /// Whether locked art may change: for a client acting for the user, as a script does.
@@ -80,10 +81,17 @@ impl Ops {
             && self.threads.is_empty()
             && self.patterns.is_empty()
             && self.symbols.is_empty()
+            && self.artboards.is_empty()
             && self.images.iter().all(|image| doc.images.contains_key(&image.content_key()))
             && self.orders.iter().all(is_in_order)
             && self.replaces.iter().all(is_same)
     }
+}
+
+/// An artboard a patch removes, or adds or changes, by its id.
+enum ArtboardEntry {
+    Remove(u32),
+    Set { id: u32, new: bool, name: Option<String>, rect: Option<Rect> },
 }
 
 /// A pattern a patch sets: its name, its tile and art when given, and its options.
@@ -92,6 +100,14 @@ struct PatternEntry {
     tile: Option<Rect>,
     art: Option<Vec<Node>>,
     options: PatternOptions,
+}
+
+/// The ids a patch gave the new objects, one for each insert (`None` for one left out), and the
+/// new artboards.
+#[derive(Default, PartialEq)]
+struct Added {
+    objects: Vec<Option<u64>>,
+    artboards: Vec<u32>,
 }
 
 /// What a patch left out: objects, the layer list's order, and patterns and symbols by name.
@@ -125,9 +141,20 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(stale());
         }
     }
+    // The artboard a dialog uses stays, as for Delete Artboard:
+    let artboards = &s.doc()?.doc.artboards;
+    let removed: Vec<usize> = ops
+        .artboards
+        .iter()
+        .filter_map(|entry| match entry {
+            ArtboardEntry::Remove(id) => artboards.iter().position(|a| a.id == *id),
+            ArtboardEntry::Set { .. } => None,
+        })
+        .collect();
+    super::layer::refuse_guarded(s, &removed)?;
     if s.in_interaction() {
-        let (ids, skipped) = beneath_interaction(s, &mut ops, keep.unwrap_or_default())?;
-        return Ok(based(s.doc()?, result(&ids, Some(skipped))));
+        let (added, skipped) = beneath_interaction(s, &mut ops, keep.unwrap_or_default())?;
+        return Ok(based(s.doc()?, result(&added, Some(skipped))));
     }
     let skipped = match keep {
         Some(keep) => {
@@ -138,7 +165,7 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // All of it left out, or there already: nothing to record.
     if ops.changes_nothing(&s.doc()?.doc) {
-        return Ok(based(s.doc()?, result(&[], skipped)));
+        return Ok(based(s.doc()?, result(&Added::default(), skipped)));
     }
     // The step the caller's last patch reported: added to while it is the newest step, so an edit
     // made since keeps its own step, and this patch records one.
@@ -148,11 +175,11 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let before = s.doc()?.history.step().0;
     let extending = extend == Some(before) && s.extend_newest_undo_step();
-    let ids = s.edit(&label, |doc, _| apply(doc, &mut ops));
+    let added = s.edit(&label, |doc, sel| apply(doc, sel, &mut ops));
     if extending {
         s.end_extended_undo_step();
     }
-    let ids = ids?;
+    let added = added?;
     if extending {
         // An edit, though it records no step of its own: what was undone before it is gone.
         s.doc_mut()?.clear_redo();
@@ -160,7 +187,7 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     // A patch that changed nothing recorded no step: the newest is another edit's.
     let after = s.doc()?.history.step().0;
     let step = (after != before || extending).then_some(after);
-    let mut result = result(&ids, skipped);
+    let mut result = result(&added, skipped);
     if let Some(step) = step {
         result["step"] = json!(step);
     }
@@ -176,8 +203,11 @@ pub fn based(st: &DocState, mut value: Value) -> Value {
     value
 }
 
-fn result(ids: &[Option<u64>], skipped: Option<Skipped>) -> Value {
-    let mut result = json!({ "ids": ids });
+fn result(added: &Added, skipped: Option<Skipped>) -> Value {
+    let mut result = json!({ "ids": added.objects });
+    if !added.artboards.is_empty() {
+        result["artboards"] = json!(added.artboards);
+    }
     if let Some(skipped) = skipped {
         result["skipped"] = json!(skipped.objects);
         if skipped.layers {
@@ -271,8 +301,31 @@ fn parse(p: &Value) -> Result<Ops> {
             Ok(ImageBlob::new(mime, data))
         })
         .collect::<Result<Vec<_>>>()?;
+    let artboards = list(p, "artboards")?.iter().map(artboard_entry).collect::<Result<Vec<_>>>()?;
     let edit_locked = p.get("editLocked").and_then(Value::as_bool).unwrap_or(false);
-    Ok(Ops { remove, inserts, replaces, orders, threads, patterns, symbols, images, dropped: HashSet::new(), edit_locked })
+    Ok(Ops { remove, inserts, replaces, orders, threads, patterns, symbols, images, artboards, dropped: HashSet::new(), edit_locked })
+}
+
+fn artboard_entry(entry: &Value) -> Result<ArtboardEntry> {
+    let id = entry.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
+    let id = id.ok_or_else(|| bad(CMD, "artboards: each artboard needs its id"))?;
+    if entry.get("remove").and_then(Value::as_bool) == Some(true) {
+        return Ok(ArtboardEntry::Remove(id));
+    }
+    let name = match entry.get("name") {
+        None => None,
+        Some(Value::String(name)) => Some(name.trim().to_owned()),
+        Some(_) => return Err(bad(CMD, "artboards: a name must be text")),
+    };
+    let rect = match entry.get("bounds") {
+        None => None,
+        Some(bounds) => Some(rect(bounds).ok_or_else(|| bad(CMD, "artboards: bounds are [x, y, width, height], its size above 0"))?),
+    };
+    let new = entry.get("new").and_then(Value::as_bool) == Some(true);
+    if new && rect.is_none() {
+        return Err(bad(CMD, "artboards: a new artboard needs its bounds"));
+    }
+    Ok(ArtboardEntry::Set { id, new, name, rect })
 }
 
 /// An object of a list: an existing object's id, or `{new: k}`, the k-th of `inserts` inserts.
@@ -288,8 +341,8 @@ fn slot(value: &Value, inserts: usize, what: &str) -> Result<Slot> {
     }
 }
 
-/// Applies `ops` to `doc`. Returns the new ids of the inserts.
-fn apply(doc: &mut Document, ops: &mut Ops) -> Result<Vec<Option<u64>>> {
+/// Applies `ops` to `doc`, whose selection is `sel`.
+fn apply(doc: &mut Document, sel: &mut Selection, ops: &mut Ops) -> Result<Added> {
     let locked = (!ops.edit_locked).then(|| Locked::of(doc));
     // Tags from the client get ids of their own, as a file's do:
     let sent = ops.inserts.iter_mut().map(|(_, _, node)| node).chain(ops.replaces.iter_mut().map(|(node, _)| node));
@@ -383,7 +436,63 @@ fn apply(doc: &mut Document, ops: &mut Ops) -> Result<Vec<Option<u64>>> {
     if let Some(locked) = locked {
         locked.check(doc)?;
     }
-    Ok(fresh.iter().map(|id| id.map(|id| id.0)).collect())
+    let artboards = set_artboards(doc, sel, &ops.artboards)?;
+    Ok(Added { objects: fresh.iter().map(|id| id.map(|id| id.0)).collect(), artboards })
+}
+
+/// Removes, adds and changes the artboards `entries` name, as the artboard commands do. Returns
+/// the ids of the new ones.
+fn set_artboards(doc: &mut Document, sel: &mut Selection, entries: &[ArtboardEntry]) -> Result<Vec<u32>> {
+    let locked = || bad(CMD, "artboards: the artboard is locked");
+    let mut added = Vec::new();
+    for entry in entries {
+        match entry {
+            ArtboardEntry::Remove(id) => {
+                let Some(index) = doc.artboards.iter().position(|a| a.id == *id) else { continue };
+                if doc.artboards[index].locked {
+                    return Err(locked());
+                }
+                super::layer::remove_artboards(doc, sel, &[index]).map_err(|e| bad(CMD, format!("artboards: {e}")))?;
+            }
+            ArtboardEntry::Set { id, new, name, rect } => {
+                if let Some(rect) = rect
+                    && !(super::newdoc::side_in_range(rect.width()) && super::newdoc::side_in_range(rect.height()))
+                {
+                    return Err(super::newdoc::side_error(CMD, doc.units));
+                }
+                let name = |index: usize| name.as_ref().map(|name| if name.is_empty() { format!("Artboard {}", index + 1) } else { name.clone() });
+                let at = doc.artboards.iter().position(|a| a.id == *id);
+                if *new {
+                    // The id the caller gave it, unless an artboard has or had it:
+                    let id = if at.is_some() || *id <= doc.retired_artboard_id.get() { doc.next_artboard_id() } else { *id };
+                    doc.retire_artboard_id(id);
+                    let index = doc.artboards.len();
+                    let name = name(index).unwrap_or_else(|| format!("Artboard {}", index + 1));
+                    doc.artboards.push(Artboard::new(id, name, rect.unwrap_or_default()));
+                    added.push(id);
+                    continue;
+                }
+                let Some(index) = at else { continue };
+                let artboard = &mut doc.artboards[index];
+                if let Some(name) = name(index) {
+                    artboard.name = name;
+                }
+                if let Some(rect) = *rect
+                    && rect != artboard.rect
+                {
+                    if artboard.locked {
+                        return Err(locked());
+                    }
+                    let was = std::mem::replace(&mut artboard.rect, rect);
+                    // Moved, not resized, it takes its guides along, as Artboard Options does:
+                    if was.size() == rect.size() {
+                        doc.move_artboard_guides(*id, rect.origin() - was.origin());
+                    }
+                }
+            }
+        }
+    }
+    Ok(added)
 }
 
 /// The art locked before a patch: each locked layer, group or object, with what it holds,
@@ -479,7 +588,7 @@ impl From<&Slot> for Parent {
 /// node it changed and the parents whose children it changed. It records no undo step of its own:
 /// undoing the interaction goes back to the document with the patch.
 /// Returns the new ids, and what it left out, with what's in `keep`.
-fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Result<(Vec<Option<u64>>, Skipped)> {
+fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Result<(Added, Skipped)> {
     let st = s.doc_mut()?;
     let Some(it) = st.interaction.as_mut() else {
         return Err(bad(CMD, "no interaction in progress"));
@@ -492,7 +601,7 @@ fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Res
     if ops.changes_nothing(&it.doc) {
         st.revision += u64::from(drawn);
         s.note_journal("keep", journaled);
-        return Ok((Vec::new(), skipped));
+        return Ok((Added::default(), skipped));
     }
     // A preview that Real-time Drawing off holds back leaves both the same document, which marks
     // it as pending: they stay one.
@@ -503,7 +612,7 @@ fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Res
     let mut base = it.doc.clone();
     Arc::make_mut(&mut base).clear_checked_templates();
     Arc::make_mut(&mut base).reserve_ids(next);
-    let ids = apply(Arc::make_mut(&mut base), ops)?;
+    let added = apply(Arc::make_mut(&mut base), &mut (*it.selection).clone(), ops)?;
     // Both settle as an edit does: what follows art follows the patch.
     let mut inline = st.inline_resolved.clone();
     let mut settle = |doc: &mut Arc<Document>, before: &Document, before_sel: &Selection| -> Result<Selection> {
@@ -527,8 +636,8 @@ fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Res
         let mut preview = st.doc.clone();
         Arc::make_mut(&mut preview).clear_checked_templates();
         Arc::make_mut(&mut preview).reserve_ids(next);
-        if apply(Arc::make_mut(&mut preview), ops)? != ids {
-            return Err(bad(CMD, "the interaction's preview gave the new objects other ids"));
+        if apply(Arc::make_mut(&mut preview), &mut st.selection.clone(), ops)? != added {
+            return Err(bad(CMD, "the interaction's preview gave the new objects or artboards other ids"));
         }
         let selection = settle(&mut preview, &st.doc, &st.selection)?;
         (preview, selection)
@@ -560,7 +669,7 @@ fn beneath_interaction(s: &mut Session, ops: &mut Ops, mut keep: Touched) -> Res
     st.inline_resolved = inline;
     st.revision += 1;
     s.note_journal("keep", journaled);
-    Ok((ids, skipped))
+    Ok((added, skipped))
 }
 
 /// What interactive script effects drew of the objects in `touched` that `ops` replaces, where
