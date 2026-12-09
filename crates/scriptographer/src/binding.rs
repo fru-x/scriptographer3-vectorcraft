@@ -566,8 +566,7 @@ fn host_functions<E: Engine>(runtime: &mut Runtime<E>) -> Result<E::Handle, Erro
     let apply_effect = runtime.engine().function("apply", apply_effect)?;
     let paper = runtime.paper().clone();
     let functions = runtime.engine().with_call(|call| {
-        let base = object(call, &paper, "Base")?;
-        state_mut(&mut call.host()?.borrow_mut())?.base = Some(base);
+        state_mut(&mut call.host()?.borrow_mut())?.paper = Some(paper.clone());
         // The app's geometry effects draw as the app draws them, also those Paper.js has its own for:
         let effect = object(call, &paper, "Effect")?;
         for (kind, label, defaults) in effects::types() {
@@ -1024,8 +1023,8 @@ fn apply_effect<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, arg
     })??;
     match output.flatten() {
         Some(output) => {
-            let base = state(&call.host()?.borrow())?.base.clone().ok_or_else(|| Error::Script("no document is bound".into()))?;
-            method(call, &base, "importJSON", &[Value::String(output.to_string())])
+            let paper = crate::paper(call)?;
+            method(call, &paper, "importJSON", &[Value::String(output.to_string())])
         }
         None => Ok(Value::Js(art.clone())),
     }

@@ -1172,7 +1172,7 @@ fn links_images<E: Engine>() {
             id.0
         ),
     );
-    assert_eq!(output, ["file:///Users/J%C3%BCrg/Linked%20Files/pixels.png", "This image is linked to a file: call embed() first."]);
+    assert_eq!(output, ["file:///Users/J%C3%BCrg/Linked%20Files/pixels.png", "Unable to change an image linked to a file: call embed() first."]);
     let link = |node: &Node| match &node.kind {
         NodeKind::Image(image) => image.link.as_ref().map(|link| link.path.clone()),
         _ => panic!("an image"),

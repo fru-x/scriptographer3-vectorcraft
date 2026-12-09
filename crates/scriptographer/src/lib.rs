@@ -22,15 +22,15 @@ pub use scriptographer_runtime::*;
 struct State<H> {
     /// The documents the projects read from ([`Documents::bind`]).
     binding: binding::Binding<H>,
-    /// Paper.js's `Base`, for the art the app's effects draw.
-    base: Option<H>,
+    /// The Paper.js scope ([`paper`]).
+    paper: Option<H>,
     /// The effects the scripts define.
     script_effects: script_effects::Defined,
 }
 
 impl<H> Default for State<H> {
     fn default() -> Self {
-        Self { binding: Default::default(), base: None, script_effects: Default::default() }
+        Self { binding: Default::default(), paper: None, script_effects: Default::default() }
     }
 }
 
@@ -40,6 +40,11 @@ fn state<H: 'static>(host: &Host<H>) -> Result<&State<H>, Error> {
 
 fn state_mut<H: 'static>(host: &mut Host<H>) -> Result<&mut State<H>, Error> {
     host.bridge_mut().ok_or_else(no_state)
+}
+
+/// The Paper.js scope, for its `importJSON()` and `exportJSON()`.
+fn paper<H: Clone + 'static>(call: &mut dyn Call<H>) -> Result<H, Error> {
+    state(&call.host()?.borrow())?.paper.clone().ok_or_else(no_state)
 }
 
 /// A runtime made without [`Documents::with_documents`].
