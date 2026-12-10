@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value as Json, json};
 use vectorcraft_doc::{AnchorRef, Artboard, Document, Node, NodeId, NodeKind, Selection};
 
+use crate::documents::Action;
 use crate::effects;
 use crate::host::{Columns, TYPE_NAMES, definition_json, definition_keys, flags, item_json};
 use crate::text;
@@ -97,6 +98,11 @@ impl<H> Binding<H> {
         self.active.and_then(|uid| self.get(uid))
     }
 
+    /// The file of the document `uid`, as the app last gave it.
+    pub(crate) fn file(&self, uid: u64) -> Option<&DocumentFile> {
+        self.get(uid).and_then(|bound| bound.file.as_ref())
+    }
+
     fn get(&self, uid: u64) -> Option<&Bound<H>> {
         self.documents.iter().find(|b| b.uid == uid)
     }
@@ -144,6 +150,19 @@ pub trait Documents<E: Engine> {
 
     /// Lets go of the document `uid`, which closed: its project is removed, and its items with it.
     fn unbind(&mut self, uid: u64) -> Result<(), Error>;
+
+    /// Gives the scripts the app's export formats, `[{ format, extensions, name }]`, which
+    /// `Project.exportFormats` lists.
+    fn set_export_formats(&mut self, formats: Arc<Json>) -> Result<(), Error>;
+
+    /// What the scripts asked the app to do with its documents since the last call, by the ids
+    /// its answers name ([`Documents::settle`]).
+    fn take_actions(&mut self) -> Result<Vec<(u64, Action)>, Error>;
+
+    /// Settles the Promise of the action `id` with the app's answer: the project of the document
+    /// it opened or made (`Some(uid)`, which [`Documents::set_documents`] gave first), nothing, or
+    /// the app's error.
+    fn settle(&mut self, id: u64, answer: Result<Option<u64>, String>) -> Result<(), Error>;
 
     /// What's selected in `scope`'s project, as the script left it.
     fn selected(&mut self, scope: &Scope<E::Handle>) -> Result<Selected, Error>;
@@ -202,7 +221,7 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         let mut runtime = Self::new()?;
         let natives = crate::script_effects::natives(runtime.engine())?;
         runtime.add_natives("effects", natives)?;
-        let natives = document_natives(runtime.engine())?;
+        let natives = crate::documents::natives(runtime.engine())?;
         runtime.add_natives("documents", natives)?;
         let natives = artboard_natives(runtime.engine())?;
         runtime.add_natives("artboards", natives)?;
@@ -212,6 +231,7 @@ impl<E: Engine> Documents<E> for Runtime<E> {
             crate::call_bundle(call, "setupArtboards", &[Value::Js(paper)]).map(|_| ())
         })?;
         runtime.host().borrow_mut().set_bridge(State::<E::Handle>::default());
+        crate::documents::install(runtime.engine())?;
         // Canvases find the installed fonts themselves; the others the app's text has loaded
         // (bundled, craft-fonts' and those added, which have no file) they get from it, sharing
         // their bytes.
@@ -276,6 +296,39 @@ impl<E: Engine> Documents<E> for Runtime<E> {
             Some(bound) => self.engine().with_call(|call| method(call, &bound.project, "remove", &[]).map(|_| ())),
             None => Ok(()),
         }
+    }
+
+    fn set_export_formats(&mut self, formats: Arc<Json>) -> Result<(), Error> {
+        state_mut(&mut self.host().borrow_mut())?.documents.set_formats(formats);
+        Ok(())
+    }
+
+    fn take_actions(&mut self) -> Result<Vec<(u64, Action)>, Error> {
+        Ok(state_mut(&mut self.host().borrow_mut())?.documents.take_actions())
+    }
+
+    fn settle(&mut self, id: u64, answer: Result<Option<u64>, String>) -> Result<(), Error> {
+        let (waiting, error, answer) = {
+            let mut host = self.host().borrow_mut();
+            let state = state_mut(&mut host)?;
+            let project = |uid| state.binding.get(uid).map(|bound| bound.project.clone()).ok_or_else(|| "The document closed.".to_string());
+            let answer = answer.and_then(|uid| uid.map(project).transpose());
+            (state.documents.take_waiting(id), state.documents.error_class().cloned(), answer)
+        };
+        // A script that reloaded since waits for none of its earlier actions.
+        let Some((resolve, reject)) = waiting else {
+            return Ok(());
+        };
+        self.engine().with_call(|call| {
+            let (settle, value) = match answer {
+                Ok(project) => (resolve, project.map_or(Value::Undefined, Value::Js)),
+                Err(message) => {
+                    let error = error.ok_or_else(crate::no_state)?;
+                    (reject, Value::Js(handle(call.construct(&error, &[Value::String(message)])?, "Error")?))
+                }
+            };
+            call.call(&settle, &Value::Undefined, &[value]).map(|_| ())
+        })
     }
 
     fn selected(&mut self, scope: &Scope<E::Handle>) -> Result<Selected, Error> {
@@ -659,55 +712,6 @@ fn key<H>(args: &[Value<H>]) -> Option<NodeId> {
     }
 }
 
-/// The natives core's `src/documents.js` talks through. Opening, making, saving, exporting,
-/// showing and closing documents aren't VectorCraft's yet: they throw, saying so.
-fn document_natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E::Handle)>, Error> {
-    let natives: [(&str, HostFunction<E::Handle>); 10] = [
-        ("getName", get_name),
-        ("getPath", get_path),
-        ("isModified", is_modified),
-        ("getExportFormats", not_yet),
-        ("open", not_yet),
-        ("create", not_yet),
-        ("save", not_yet),
-        ("export", not_yet),
-        ("show", not_yet),
-        ("close", not_yet),
-    ];
-    natives.into_iter().map(|(name, f)| Ok((name, engine.function(name, f)?))).collect()
-}
-
-/// `getName(project)`: the document's name, `null` for a project of the script's own.
-fn get_name<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
-    Ok(document_file(call, args)?.map_or(Value::Null, |file| Value::String(file.name)))
-}
-
-/// `getPath(project)`: the document's file, `null` while it was never saved.
-fn get_path<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
-    Ok(document_file(call, args)?.and_then(|file| file.path).map_or(Value::Null, Value::String))
-}
-
-/// `isModified(project)`: whether the document has unsaved changes.
-fn is_modified<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
-    Ok(Value::Bool(document_file(call, args)?.is_some_and(|file| file.modified)))
-}
-
-/// What isn't VectorCraft's yet.
-fn not_yet<H>(_call: &mut dyn Call<H>, _this: &Value<H>, _args: &[Value<H>]) -> Result<Value<H>, Error> {
-    Err(Error::Script("VectorCraft's scripts can't open, create, save, export, show or close documents yet".into()))
-}
-
-/// The file of the document whose project is the first argument, as the app last gave it; `None`
-/// for a project of the script's own, which has no host.
-fn document_file<H: Clone + 'static>(call: &mut dyn Call<H>, args: &[Value<H>]) -> Result<Option<DocumentFile>, Error> {
-    let host = project_host(call, args.first().unwrap_or(&Value::Undefined))?;
-    if !matches!(host, Value::Js(_)) {
-        return Ok(None);
-    }
-    let uid = bound_uid(call, &host)?;
-    Ok(state(&call.host()?.borrow())?.binding.get(uid).and_then(|bound| bound.file.clone()))
-}
-
 /// The natives core's `src/artboards.js` talks through, on the project's own list of the
 /// artboards, which its patch writes back ([`artboard_changes`]). Core keeps the rules: a locked
 /// artboard doesn't move and isn't removed, and the last one stays.
@@ -870,7 +874,7 @@ fn artboard_changes(artboards: &[Artboard], changed: &[Artboard]) -> Vec<Json> {
 }
 
 /// The host of the project `this`.
-fn project_host<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<Value<H>, Error> {
+pub(crate) fn project_host<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<Value<H>, Error> {
     match this {
         Value::Js(project) => call.get(project, "host"),
         _ => Err(Error::Script("not a project".into())),
@@ -878,7 +882,7 @@ fn project_host<H: Clone>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<Val
 }
 
 /// The `uid` of the document whose project has the host `this`.
-fn bound_uid<H>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<u64, Error> {
+pub(crate) fn bound_uid<H>(call: &mut dyn Call<H>, this: &Value<H>) -> Result<u64, Error> {
     match this {
         Value::Js(host) => match call.get(host, "uid")? {
             Value::Number(uid) if uid.is_finite() && uid >= 0.0 => Ok(uid as u64),
