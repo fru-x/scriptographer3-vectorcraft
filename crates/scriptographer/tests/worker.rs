@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::worker::{Reply, Request, Work, Worker};
-use vectorcraft_scriptographer::{DocumentFile, OpenDocument, Setup};
+use vectorcraft_scriptographer::{Action, DocumentFile, OpenDocument, Setup};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -49,7 +49,7 @@ fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
     // The styles the app gives scripts.
     let paint = &s.paint;
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &s.new_type_style().fill);
-    worker.send(Request::Run { uid: st.uid, documents: open_documents(s), artboard: 0, style, view: None, layer: None, work });
+    worker.send(Request::Run { uid: st.uid, documents: open_documents(s), formats: formats(), artboard: 0, style, view: None, layer: None, work });
 }
 
 /// The session's open documents, as the app sends them with each run.
@@ -65,6 +65,14 @@ fn open_documents(s: &Session) -> Vec<OpenDocument> {
         .collect()
 }
 
+/// The app's export formats, as it sends them with each run.
+fn formats() -> std::sync::Arc<serde_json::Value> {
+    static FORMATS: std::sync::OnceLock<std::sync::Arc<serde_json::Value>> = std::sync::OnceLock::new();
+    let formats =
+        || std::sync::Arc::new(vectorcraft_scriptographer::export_formats(&Session::new().execute("document.formats", &json!({})).unwrap()));
+    FORMATS.get_or_init(formats).clone()
+}
+
 /// Waits until `now` milliseconds have passed since the worker started, and, for a `frame`, until
 /// the script's next turn is due: the script's timers go by its runtime's clock.
 fn wait_until(now: f64, frame: bool) {
@@ -78,19 +86,74 @@ fn wait_until(now: f64, frame: bool) {
 
 /// Applies the replies until `Done`, as the app does, and returns `Done`'s error.
 fn settle(s: &mut Session, worker: &Worker) -> Option<String> {
+    settle_output(s, worker).1
+}
+
+/// Applies the replies until `Done`, and returns what the script logged and its error. What it
+/// asked of its documents, the app does after its changes, and answers, until it asks no more.
+fn settle_output(s: &mut Session, worker: &Worker) -> (Vec<String>, Option<String>) {
+    let mut actions = Vec::new();
+    let mut logged = Vec::new();
     loop {
         match worker.recv(WAIT).expect("a reply") {
+            Reply::Documents(asked) => actions.extend(asked),
             Reply::Changes { patch, .. } => {
                 let result = apply_patch(s, &patch.unwrap()).unwrap();
                 let st = s.active().unwrap();
                 worker.send(Request::Applied { result, doc: st.doc.clone(), selection: st.selection.clone(), behind: false });
             }
-            Reply::Done { error, wake, .. } => {
+            Reply::Done { output, error, wake, .. } => {
                 WAKE.set(wake.map(|wake| std::time::Instant::now() + std::time::Duration::from_secs_f64(wake / 1000.0)));
-                return error;
+                logged.extend(output);
+                if error.is_some() || actions.is_empty() {
+                    return (logged, error);
+                }
+                for (id, action) in std::mem::take(&mut actions) {
+                    let answer = perform(s, worker, &action);
+                    send(s, worker, Work::Settle(id, answer));
+                }
             }
             Reply::Key { .. } => {}
             Reply::Ask(question) => panic!("unexpected dialog: {question}"),
+        }
+    }
+}
+
+/// Does what a script asked of its documents, as the app does, without its dialogs.
+fn perform(s: &mut Session, worker: &Worker, action: &Action) -> Result<Option<u64>, String> {
+    let index = |s: &Session, uid: u64| s.documents().iter().position(|d| d.uid == uid).ok_or("the document closed".to_string());
+    let active = s.active().unwrap().uid;
+    // Runs `command` with the document `uid` active, and makes the one active before active again.
+    let with = |s: &mut Session, uid: u64, command: &str, params: serde_json::Value| -> Result<Option<u64>, String> {
+        s.execute("document.activate", &json!({ "index": index(s, uid)? })).map_err(|e| e.to_string())?;
+        let result = s.execute(command, &params).map(|_| None).map_err(|e| e.to_string());
+        s.execute("document.activate", &json!({ "index": index(s, active)? })).map_err(|e| e.to_string())?;
+        result
+    };
+    let made = |s: &mut Session, activate: bool| -> Result<Option<u64>, String> {
+        let uid = s.active().unwrap().uid;
+        if !activate {
+            s.execute("document.activate", &json!({ "index": index(s, active)? })).map_err(|e| e.to_string())?;
+        }
+        Ok(Some(uid))
+    };
+    match action {
+        Action::Open { path, activate } => {
+            s.execute("document.open", &json!({ "path": path })).map_err(|e| e.to_string())?;
+            made(s, *activate)
+        }
+        Action::Create { size, activate } => {
+            let params = size.map_or(json!({}), |(width, height)| json!({ "width": width, "height": height }));
+            s.execute("file.new", &params).map_err(|e| e.to_string())?;
+            made(s, *activate)
+        }
+        Action::Save { uid, path } => with(s, *uid, "file.saveAs", json!({ "path": path })),
+        Action::Export { uid, path, format } => with(s, *uid, "document.export", json!({ "path": path, "format": format })),
+        Action::Show { uid } => s.execute("document.activate", &json!({ "index": index(s, *uid)? })).map(|_| None).map_err(|e| e.to_string()),
+        Action::Close { uid } => {
+            s.execute("file.close", &json!({ "index": index(s, *uid)? })).map_err(|e| e.to_string())?;
+            worker.send(Request::Closed(*uid));
+            Ok(None)
         }
     }
 }
@@ -110,6 +173,64 @@ fn a_script_runs_on_its_thread_and_its_changes_come_back() {
         assert_eq!(settle(&mut s, &worker), None);
         assert_eq!(left(&s), 20.0 + 10.0 * i as f64, "each frame moves it");
     }
+}
+
+/// Scripts save, export, make, open, show and close documents: the app does it as the script's
+/// work is done, and the script goes on as it answers, its documents as they now are.
+#[test]
+fn scripts_save_export_open_and_close_documents() {
+    let dir = std::env::temp_dir().join(format!("scriptographer-worker-documents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A document of another session's, for the script to open.
+    let mut other = session();
+    other.execute("file.saveAs", &json!({ "path": dir.join("other.vectorcraft") })).unwrap();
+    let mut s = session();
+    let worker = spawn();
+    let dir_js = serde_json::to_string(dir.to_str().unwrap()).unwrap();
+    send(
+        &s,
+        &worker,
+        Work::Execute(format!(
+            "const dir = {dir_js};\n\
+            (async () => {{\n\
+              const saved = project\n\
+              project.activeLayer.firstChild.fillColor = 'red'\n\
+              await project.save(dir + '/saved.vectorcraft')\n\
+              console.log(project.file.path.endsWith('saved.vectorcraft'), project.modified)\n\
+              await project.export(dir + '/saved.svg')\n\
+              await project.save(dir + '/saved.svg').catch(e => console.log(e.message))\n\
+              const made = await Project.create([200, 100], {{ activate: false }})\n\
+              console.log(paper.projects.length, made !== project, paper.project === project)\n\
+              const opened = await Project.open(dir + '/other.vectorcraft')\n\
+              console.log(opened.name, opened === project, opened.activeLayer.firstChild.bounds.width)\n\
+              await saved.show()\n\
+              await made.close()\n\
+              await Project.open(dir + '/missing.vectorcraft').catch(() => console.log('missing'))\n\
+              console.log(paper.projects.length, project === saved)\n\
+            }})()"
+        )),
+    );
+    let (output, error) = settle_output(&mut s, &worker);
+    assert_eq!(error, None);
+    assert_eq!(
+        output,
+        [
+            "true false",
+            "Unable to save '{}' as a VectorCraft document: export() writes other formats.",
+            "2 true true",
+            "other.vectorcraft true 30",
+            "missing",
+            "2 true",
+        ]
+        .map(|line| line.replace("{}", &format!("{}/saved.svg", dir.display()))),
+        "it went on as each was done, its documents as they then were"
+    );
+    let svg = std::fs::read_to_string(dir.join("saved.svg")).unwrap();
+    assert!(svg.contains("red") || svg.contains("#f00") || svg.contains("#ff0000"), "its export has the change it made first: {svg}");
+    let titles: Vec<String> = s.documents().iter().map(|d| d.title()).collect();
+    assert_eq!(titles, ["saved.vectorcraft", "other.vectorcraft"], "the one it made closed");
+    assert_eq!(s.active().unwrap().title(), "saved.vectorcraft", "the one it showed is in front");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A script that loops forever stops when the app interrupts it, as Stop does.
@@ -407,6 +528,7 @@ fn scripts_see_and_change_the_window_and_the_current_layer() {
         worker.send(Request::Run {
             uid: st.uid,
             documents: open_documents(s),
+            formats: formats(),
             artboard: 0,
             style,
             view: Some(view),
@@ -416,7 +538,7 @@ fn scripts_see_and_change_the_window_and_the_current_layer() {
         loop {
             match worker.recv(WAIT).expect("a reply") {
                 Reply::Done { output, view, layer, .. } => return (output, view, layer),
-                Reply::Changes { .. } | Reply::Key { .. } | Reply::Ask(_) => {}
+                Reply::Changes { .. } | Reply::Documents(_) | Reply::Key { .. } | Reply::Ask(_) => {}
             }
         }
     };

@@ -15,7 +15,8 @@ use vectorcraft_doc::{Document, NodeId, Selection};
 
 use crate::overlay::{Overlay, View};
 use crate::{
-    Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Patch, PlatformEngine, Runtime, Scope, Selected, Setup,
+    Action, Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Patch, PlatformEngine, Runtime, Scope,
+    Selected, Setup,
 };
 
 /// What the app asks a worker to do.
@@ -25,8 +26,17 @@ pub enum Request {
     /// [`crate::host::current_style`] makes it), then do `work`, and draw the overlay of its draw
     /// handlers for the document's `view`, when the app shows one.
     /// The script's `view` is that window's, and its project's `activeLayer` the document's current
-    /// `layer`.
-    Run { uid: u64, documents: Vec<OpenDocument>, artboard: usize, style: Json, view: Option<View>, layer: Option<NodeId>, work: Work },
+    /// `layer`. `formats` are the app's export formats, `[{ format, extensions, name }]`.
+    Run {
+        uid: u64,
+        documents: Vec<OpenDocument>,
+        formats: Arc<Json>,
+        artboard: usize,
+        style: Json,
+        view: Option<View>,
+        layer: Option<NodeId>,
+        work: Work,
+    },
     /// The answer to [`Reply::Changes`]: `document.patch`'s result, and the document after it.
     /// `behind` when the document had changed in other ways since the patch's base.
     Applied { result: Json, doc: Arc<Document>, selection: Selection, behind: bool },
@@ -64,6 +74,9 @@ pub enum Work {
     /// Nothing but the overlay of the draw handlers, for the view the work comes with, which
     /// panned or zoomed since they last drew.
     Draw,
+    /// The app's answer to the script's action `id` ([`Reply::Documents`]): the document it opened
+    /// or made, by its `uid`, one of the documents the work comes with; nothing; or its error.
+    Settle(u64, Result<Option<u64>, String>),
     /// The user's answer to the oldest of the script's dialogs, on the web, where the script didn't
     /// wait for it ([`crate::Runtime::answer`]).
     #[cfg(target_arch = "wasm32")]
@@ -86,6 +99,9 @@ pub enum Reply {
     /// which belongs to the newest undo step, the edit that changed it
     /// ([`crate::Effects::effect_outputs`]).
     Changes { uid: u64, patch: Option<Json>, base: Arc<Document>, before: Selected, selected: Selected, effects: bool },
+    /// What the script asked the app to do with its documents, after its changes, which they
+    /// include: each action's id, for the answer ([`Work::Settle`]).
+    Documents(Vec<(u64, Action)>),
     /// The script's answer to a [`Work::Key`] or [`Work::DocumentKey`], before its `Done`: whether
     /// a handler or listener prevented the key's default (`false` when one threw).
     Key { prevented: bool },
@@ -145,7 +161,9 @@ impl<E: Engine> Script<E> {
 
     fn handle(&mut self, request: Request) -> Vec<Reply> {
         match request {
-            Request::Run { uid, documents, artboard, style, view, layer, work } => self.run(uid, documents, artboard, style, view, layer, work),
+            Request::Run { uid, documents, formats, artboard, style, view, layer, work } => {
+                self.run(uid, documents, formats, artboard, style, view, layer, work)
+            }
             // An answer no dialog waits for.
             Request::Answer(_) => Vec::new(),
             Request::Applied { result, doc, selection, behind } => match self.pending.pop_front() {
@@ -172,6 +190,7 @@ impl<E: Engine> Script<E> {
         &mut self,
         uid: u64,
         documents: Vec<OpenDocument>,
+        formats: Arc<Json>,
         artboard: usize,
         style: Json,
         view: Option<View>,
@@ -182,7 +201,11 @@ impl<E: Engine> Script<E> {
         let Some((doc, selection)) = documents.iter().find(|d| d.uid == uid).map(|d| (d.doc.clone(), d.selection.clone())) else {
             return vec![self.done(Some(format!("document {uid} is not open")))];
         };
-        let bound = self.runtime.set_documents(&self.scope, documents).and_then(|()| self.runtime.bind(&self.scope, uid, doc, selection));
+        let bound = self
+            .runtime
+            .set_export_formats(formats)
+            .and_then(|()| self.runtime.set_documents(&self.scope, documents))
+            .and_then(|()| self.runtime.bind(&self.scope, uid, doc, selection));
         if let Err(e) = bound {
             return vec![self.done(Some(e.to_string()))];
         }
@@ -223,6 +246,7 @@ impl<E: Engine> Script<E> {
             Work::Activate(active) => self.runtime.activate_tool(&self.scope, active),
             Work::Handler(name) => self.runtime.call_handler(name).map(|_| ()),
             Work::Switch(_) | Work::Draw => Ok(()),
+            Work::Settle(id, answer) => self.runtime.settle(id, answer),
             #[cfg(target_arch = "wasm32")]
             Work::Answer(answer) => self.runtime.answer(&answer),
             #[cfg(target_arch = "wasm32")]
@@ -237,6 +261,12 @@ impl<E: Engine> Script<E> {
             changes => changes,
         };
         let changes = changes.map(|changes| replies.extend(changes));
+        // What it asked of its documents goes after its changes, so a save writes them:
+        let actions = self.runtime.take_actions().map(|actions| {
+            if !actions.is_empty() {
+                replies.push(Reply::Documents(actions));
+            }
+        });
         // The handlers draw the project as the script left it, its changes included:
         let project = self.runtime.active_project();
         let drawn = match (view, project) {
@@ -245,7 +275,7 @@ impl<E: Engine> Script<E> {
         };
         let drawn = drawn.map(|overlay| self.overlay = overlay);
         replies.extend(prevented.map(|prevented| Reply::Key { prevented }));
-        replies.push(self.done(result.and(changes).and(drawn).err().map(|e| e.to_string())));
+        replies.push(self.done(result.and(changes).and(actions).and(drawn).err().map(|e| e.to_string())));
         replies
     }
 
