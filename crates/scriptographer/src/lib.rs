@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod binding;
+mod documents;
 mod effects;
 pub mod host;
 mod script_effects;
@@ -15,6 +16,7 @@ pub mod worker;
 mod writeback;
 
 pub use binding::{DocumentFile, Documents, OpenDocument, Patch, Selected};
+pub use documents::{Action, export_formats};
 pub use script_effects::Effects;
 pub use scriptographer_runtime::*;
 
@@ -24,13 +26,15 @@ struct State<H> {
     binding: binding::Binding<H>,
     /// The Paper.js scope ([`paper`]).
     paper: Option<H>,
+    /// What the scripts asked the app to do with its documents.
+    documents: documents::Queue<H>,
     /// The effects the scripts define.
     script_effects: script_effects::Defined,
 }
 
 impl<H> Default for State<H> {
     fn default() -> Self {
-        Self { binding: Default::default(), paper: None, script_effects: Default::default() }
+        Self { binding: Default::default(), paper: None, documents: Default::default(), script_effects: Default::default() }
     }
 }
 
