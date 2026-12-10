@@ -685,12 +685,14 @@ fn projects_are_the_open_documents<E: Engine>() {
     let mut runtime = Runtime::<E>::with_documents().unwrap();
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     catch_up(&s, &mut runtime, &scope);
+    let formats = s.execute("document.formats", &json!({})).unwrap();
+    runtime.set_export_formats(std::sync::Arc::new(vectorcraft_scriptographer::export_formats(&formats))).unwrap();
     runtime
         .execute(
             &scope,
             "paper.projects.forEach(p => console.log(p.name, p.file ? p.file.path : null, p.modified, p === project))\n\
              console.log(new Project().name)\n\
-             try { Project.exportFormats } catch (e) { console.log(e.message) }",
+             console.log(Project.exportFormats.find(f => f.format === 'svg').extensions)",
         )
         .unwrap();
     std::fs::remove_file(&path).ok();
@@ -700,7 +702,7 @@ fn projects_are_the_open_documents<E: Engine>() {
             format!("{} {} false false", names[0], path.to_string_lossy()),
             format!("{} null true true", names[1]),
             "null".to_string(),
-            "VectorCraft's scripts can't open, create, save, export, show or close documents yet".to_string(),
+            "['svg']".to_string(),
         ]
     );
 }
