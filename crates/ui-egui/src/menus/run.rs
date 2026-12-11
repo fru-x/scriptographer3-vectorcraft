@@ -1155,6 +1155,8 @@ fn run_ui_part9(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
             app.scripts.select_tool();
             Ok(json!({ "active": app.scripts.active_tool().is_some() }))
         }
+        "ui.scriptographerPalette" => app.run("window.panel", json!({ "panel": crate::panels::scriptographer::ID, "toggle": true })),
+        "ui.scriptographerConsole" => app.run("window.panel", json!({ "panel": crate::panels::scriptographer_console::ID, "toggle": true })),
         "ui.scriptographerAbout" => crate::dialogs::scriptographer_about::open(app),
         "ui.scriptographerReveal" => crate::scripts::reveal(app, p),
         "ui.scriptographerPaperReference" => {

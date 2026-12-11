@@ -18,8 +18,8 @@ pub fn dynamic_label(app: &VectorcraftApp, id: &str, label: &str) -> String {
 /// the state is off, and the state.
 type Flip = (&'static str, &'static str, &'static str, fn(&VectorcraftApp) -> bool);
 
-/// The View and Type menu items whose label flips between Hide and Show (Outline and Preview, Lock and Unlock
-/// Guides, …). In checkmark mode, their off-state label stays visible and the check shows the state.
+/// The View, Type and Scriptographer menu items whose label flips between Hide and Show (Outline and Preview, Lock and
+/// Unlock Guides, …). In checkmark mode, their off-state label stays visible and the check shows the state.
 const FLIPS: &[Flip] = &[
     ("view.outline", "Preview", "Outline", |app| app.outline_view()),
     ("view.edges", "Hide Edges", "Show Edges", |app| app.ui.view.edges),
@@ -45,6 +45,12 @@ const FLIPS: &[Flip] = &[
     ("view.guides.lock", "Unlock Guides", "Lock Guides", |app| app.session.guides_locked()),
     ("view.slices.hide", "Show Slices", "Hide Slices", |app| app.session.slices_hidden()),
     ("view.printTiling", "Hide Print Tiling", "Show Print Tiling", |app| app.session.active().is_some_and(|d| d.print_tiling)),
+    ("ui.scriptographerPalette", "Hide Main Palette", "Show Main Palette", |app| {
+        crate::panel_docking::visible(app, crate::panels::scriptographer::ID)
+    }),
+    ("ui.scriptographerConsole", "Hide Console Palette", "Show Console Palette", |app| {
+        crate::panel_docking::visible(app, crate::panels::scriptographer_console::ID)
+    }),
     ("perspective.grid.show", "Hide Grid", "Show Grid", |app| perspective_grid(app).is_some_and(|g| g.visible)),
     ("perspective.grid.rulers", "Hide Rulers", "Show Rulers", |app| perspective_grid(app).is_some_and(|g| g.rulers)),
     ("perspective.grid.lock", "Unlock Grid", "Lock Grid", |app| perspective_grid(app).is_some_and(|g| g.locked)),

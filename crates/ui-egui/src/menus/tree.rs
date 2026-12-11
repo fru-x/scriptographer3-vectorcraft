@@ -850,11 +850,14 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
                 sub(
                     "Scriptographer",
                     vec![
-                        panel("Scriptographer", crate::panels::scriptographer::ID),
-                        panel("Scriptographer Console", crate::panels::scriptographer_console::ID),
+                        c("Show Main Palette", "ui.scriptographerPalette"),
+                        c("Show Console Palette", "ui.scriptographerConsole"),
                         Sep,
-                        c("Run Script…", "ui.scriptographerRun"),
                         c("Stop Running Scripts", "ui.scriptographerStop"),
+                        Sep,
+                        c("Manage Script Folders…", "ui.scriptographerFolders"),
+                        c("Paper.js Reference…", "ui.scriptographerPaperReference"),
+                        c("About Scriptographer…", "ui.scriptographerAbout"),
                     ],
                 ),
                 panel("Separations Preview", "separations"),

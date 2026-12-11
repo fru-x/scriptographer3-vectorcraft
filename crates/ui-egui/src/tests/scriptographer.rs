@@ -2243,6 +2243,23 @@ fn a_script_activates_an_artboard_of_the_window() {
     assert_eq!(app.view().unwrap().artboard, 1, "the artboard it activated is the window's");
 }
 
+/// Window › Scriptographer shows and hides each palette, and its text says which it will do.
+#[test]
+fn the_scriptographer_menu_shows_and_hides_its_palettes() {
+    let (mut app, _) = app();
+    for (id, panel) in
+        [("ui.scriptographerPalette", crate::panels::scriptographer::ID), ("ui.scriptographerConsole", crate::panels::scriptographer_console::ID)]
+    {
+        for _ in 0..2 {
+            let shown = crate::panel_docking::visible(&app, panel);
+            let label = crate::menus::dynamic_label(&app, id, "");
+            assert_eq!(label.starts_with("Hide"), shown, "{label} while {panel} is shown: {shown}");
+            app.run(id, json!({})).unwrap();
+            assert_ne!(crate::panel_docking::visible(&app, panel), shown, "{id} switches {panel}");
+        }
+    }
+}
+
 /// A script saves, exports, makes and closes documents through the app, without its dialogs: each
 /// is written or done before the script goes on, and what it makes behind the document in front
 /// stays behind it.

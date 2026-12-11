@@ -1644,6 +1644,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ),
     ("ui.scriptographerReveal", "Show in Folder", "", "{path} show a Scriptographer script or folder in the system file manager (desktop)"),
     ("ui.scriptographerPaperReference", "Paper.js Reference…", "", "{} open the Paper.js reference (paperjs.org) in the browser"),
+    ("ui.scriptographerPalette", "Show Main Palette", "", "{} show or hide the Scriptographer panel → as window.panel"),
+    ("ui.scriptographerConsole", "Show Console Palette", "", "{} show or hide the Scriptographer Console panel → as window.panel"),
     ("ui.scriptographerAbout", "About Scriptographer…", "", "{} open About Scriptographer: the Paper.js logo and version, credits and links"),
     (
         "ui.scriptographerFolders",
