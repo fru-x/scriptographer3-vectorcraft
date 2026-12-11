@@ -2242,3 +2242,42 @@ fn a_script_activates_an_artboard_of_the_window() {
     assert_eq!(app.scripts.log().first().map(|l| l.text.as_str()), Some("0"), "the script sees the window's artboard");
     assert_eq!(app.view().unwrap().artboard, 1, "the artboard it activated is the window's");
 }
+
+/// A script saves, exports, makes and closes documents through the app, without its dialogs: each
+/// is written or done before the script goes on, and what it makes behind the document in front
+/// stays behind it.
+#[test]
+fn a_script_saves_exports_makes_and_closes_documents() {
+    let (mut app, _) = app();
+    // Files are written as the desktop app writes them, saves and exports in the background.
+    app.services.write = Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+    app.services.write_shared = Some(std::sync::Arc::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+    let ctx = ctx(&app);
+    let dir = std::env::temp_dir().join(format!("scriptographer-documents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_js = serde_json::to_string(dir.to_str().unwrap()).unwrap();
+    let path = tempfile_path::Path::new(&format!(
+        "const dir = {dir_js}\n\
+        ;(async () => {{\n\
+          project.activeLayer.firstChild.fillColor = 'red'\n\
+          await project.save(dir + '/saved.vectorcraft')\n\
+          await project.export(dir + '/saved.svg')\n\
+          console.log(new LocalFile(dir + '/saved.svg').size > 0, project.modified)\n\
+          const made = await Project.create([200, 100], {{ activate: false }})\n\
+          console.log(paper.project !== made)\n\
+          made.activeLayer.addChild(Path.circle({{ center: [50, 50], radius: 20, insert: false }}))\n\
+          await made.close({{ discard: true }})\n\
+          console.log(paper.projects.length)\n\
+        }})()"
+    ));
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    settle(&mut app, &ctx, 0.1);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).filter(|l| !l.ends_with("stopped")).collect();
+    assert_eq!(log, ["true false", "true", "1"], "it went on as each was done");
+    let svg = std::fs::read_to_string(dir.join("saved.svg")).unwrap();
+    assert!(svg.contains("red") || svg.contains("#f00") || svg.contains("#ff0000"), "the export has its change: {svg}");
+    assert_eq!(app.session.active().unwrap().title(), "saved.vectorcraft", "the saved one stayed in front");
+    assert_eq!(app.session.documents().len(), 1, "the one it made closed");
+    assert_eq!(top_key(&app), None, "without asking about its changes");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
