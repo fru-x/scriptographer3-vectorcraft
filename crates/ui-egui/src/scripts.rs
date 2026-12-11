@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use vectorcraft_doc::{Document, NodeId, Selection};
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::worker::{Pointer, Reply, Request, Work, Worker};
-use vectorcraft_scriptographer::{DocumentFile, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Selected, Setup};
+use vectorcraft_scriptographer::{Action, DocumentFile, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Selected, Setup};
 use vectorcraft_tools::Cursor;
 use web_time::Instant;
 
@@ -99,6 +99,8 @@ pub struct Scripts {
     dragging: bool,
     /// The keys typed on the canvas that wait for the scripts listening for them, in order.
     held: VecDeque<Held>,
+    /// The formats the app exports, as the scripts list them (`Project.exportFormats`), read once.
+    formats: Option<Arc<Value>>,
     /// What the user picked in the browser for a script's file dialog, by script, as the picker
     /// answers, later (the web: [`pick`]).
     #[cfg(target_arch = "wasm32")]
@@ -203,6 +205,9 @@ struct Running {
     keep_alive: bool,
     /// What its draw handlers last drew, if anything: it then keeps running.
     overlay: Option<Drawn>,
+    /// What it asked of the documents in its work, by the ids its answers name: the app does it
+    /// once the work is done ([`perform`]).
+    actions: Vec<(u64, Action)>,
 }
 
 /// What a script's draw handlers drew in the document `uid`, as it was then with its selection, and
@@ -246,6 +251,7 @@ enum Kind {
     Handler,
     Switch,
     Draw,
+    Settle,
     /// An answer to a dialog, on the web.
     #[cfg(target_arch = "wasm32")]
     Answer,
@@ -617,6 +623,7 @@ fn start(app: &VectorcraftApp, name: String, path: Option<PathBuf>, source: Stri
         answers: VecDeque::new(),
         keep_alive: false,
         overlay: None,
+        actions: Vec::new(),
     })
 }
 
@@ -826,6 +833,7 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<()
         Work::Handler(_) => Kind::Handler,
         Work::Switch(_) => Kind::Switch,
         Work::Draw => Kind::Draw,
+        Work::Settle(..) => Kind::Settle,
         #[cfg(target_arch = "wasm32")]
         Work::Answer(_) | Work::Picked(_) => Kind::Answer,
         Work::Mouse(events) => {
@@ -855,7 +863,11 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<()
             file: DocumentFile { name: st.title(), path: st.path.clone(), modified: st.is_dirty() },
         })
         .collect();
-    script.worker.send(Request::Run { uid, documents, artboard, style, view, layer, work });
+    let formats = app.scripts.formats.get_or_insert_with(|| {
+        let formats = app.session.execute("document.formats", &json!({})).unwrap_or_default();
+        Arc::new(vectorcraft_scriptographer::export_formats(&formats))
+    });
+    script.worker.send(Request::Run { uid, documents, formats: formats.clone(), artboard, style, view, layer, work });
     Ok(())
 }
 
@@ -878,6 +890,7 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                 }
             }
             Reply::Key { prevented } => script.answers.push_back(prevented),
+            Reply::Documents(asked) => script.actions.extend(asked),
             Reply::Ask(question) => {
                 script.asking = Some(Asking { question, shown: false, picking: false });
                 // The script waits for the answer; on the web it went on, and its work ends.
@@ -914,6 +927,12 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                     _ => None,
                 };
                 show_palettes(script, palettes);
+                // What it asked of the documents is done now that its changes are, and it goes on
+                // as the answers reach it.
+                for (id, action) in std::mem::take(&mut script.actions) {
+                    let answer = perform(app, script, &action);
+                    script.queued.push_back(Work::Settle(id, answer));
+                }
                 return Some(Done { error: error.or(failed), tool, keys });
             }
         }
@@ -1783,6 +1802,67 @@ fn run_in(app: &mut VectorcraftApp, uid: u64, id: &str, params: Value) -> Result
     } else {
         app.session.execute_in(uid, id, &params).map_err(|e| e.to_string())
     }
+}
+
+/// Does what the script asked of the documents, as the app does it without its dialogs: the
+/// document it opened or made, nothing, or the app's error. Saves and exports are written before
+/// the script hears of them.
+fn perform(app: &mut VectorcraftApp, script: &Running, action: &Action) -> Result<Option<u64>, String> {
+    let active = app.session.active().map(|d| d.uid);
+    // The document `uid`, in front unless `activate` is false.
+    let made = |app: &mut VectorcraftApp, uid: u64, activate: bool| {
+        if !activate && let Some(active) = active {
+            show(app, active)?;
+        }
+        Ok(Some(uid))
+    };
+    // Runs `f` with the document `uid` in front, and the one in front before back.
+    let in_document = |app: &mut VectorcraftApp, uid: u64, f: &dyn Fn(&mut VectorcraftApp) -> Result<Value, String>| {
+        show(app, uid)?;
+        let result = crate::background::in_foreground(app, f);
+        if let Some(active) = active {
+            show(app, active)?;
+        }
+        // A save that asks first, as one that writes over a file whose reading left things out
+        // does, waits for the user's answer; the script doesn't.
+        if result?.get("pending").is_some() { Err("The app asked the user first.".into()) } else { Ok(None) }
+    };
+    match action {
+        Action::Open { path, activate } => {
+            app.run("file.open", json!({ "path": path }))?;
+            // A file that isn't a document, or that asks first, opens none.
+            let canonical = std::fs::canonicalize(path).ok();
+            let index = crate::io::document_index_for_path(app, path, canonical.as_deref());
+            let uid = index.and_then(|i| app.session.documents().get(i)).map(|d| d.uid).ok_or_else(|| format!("'{path}' opened no document."))?;
+            made(app, uid, *activate)
+        }
+        Action::Create { size, activate } => {
+            let params = size.map_or(json!({}), |(width, height)| json!({ "width": width, "height": height }));
+            app.run("file.new", params)?;
+            let uid = app.session.active().map(|d| d.uid).ok_or("The document wasn't made.")?;
+            made(app, uid, *activate)
+        }
+        Action::Save { uid, path } => in_document(app, *uid, &|app| app.run("file.saveAs", json!({ "path": path }))),
+        Action::Export { uid, path, format } => in_document(app, *uid, &|app| crate::io::export(app, Some(format), Some(path.clone()), &json!({}))),
+        Action::Show { uid } => show(app, *uid).map(|()| None),
+        Action::Close { uid } => {
+            crate::unsaved::close_discarding(app, document_index(app, *uid)?)?;
+            // The script goes on without it at once; the others let go of it at the next frame.
+            script.worker.send(Request::Closed(*uid));
+            Ok(None)
+        }
+    }
+}
+
+/// Brings the document `uid` to the front.
+fn show(app: &mut VectorcraftApp, uid: u64) -> Result<(), String> {
+    let index = document_index(app, uid)?;
+    app.run("document.activate", json!({ "index": index })).map(|_| ())
+}
+
+/// The index of the open document `uid`.
+fn document_index(app: &VectorcraftApp, uid: u64) -> Result<usize, String> {
+    app.session.documents().iter().position(|d| d.uid == uid).ok_or_else(|| "The document closed.".into())
 }
 
 /// Puts what a script printed in the log, which shows, and its last line in the status bar.
