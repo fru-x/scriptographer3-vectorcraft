@@ -161,12 +161,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         ("folder-open", tl!("Show in Folder"), shown, Action::Command("ui.scriptographerReveal", path(&selected))),
         ("file-plus", tl!("Create a New Script…"), true, Action::Command("ui.scriptographerNewScript", into.clone())),
         ("folder-plus", tl!("Create New Folder…"), true, Action::Command("ui.scriptographerNewFolder", into)),
-        (
-            "terminal",
-            tl!("Show / Hide Console"),
-            true,
-            Action::Command("window.panel", json!({ "panel": super::scriptographer_console::ID, "toggle": true })),
-        ),
+        ("terminal", tl!("Show / Hide Console"), true, Action::Command("ui.scriptographerConsole", json!({}))),
     ];
     let mut action = None;
     let footer = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
