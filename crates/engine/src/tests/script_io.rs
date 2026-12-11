@@ -552,6 +552,27 @@ fn script_file_whose_write_fails_partway_is_named_as_written() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// A copy that fails is not named among the files that stay written, even when its destination
+/// already exists: the write is atomic, so a failure leaves its old bytes in place.
+#[test]
+fn script_file_whose_copy_fails_is_not_named_as_written() {
+    let base = folder("copyfails");
+    let mut s = with_data(&base);
+    run_in(
+        &mut s,
+        &base,
+        "var d = Folder.userData.fsName;\n\
+         ['a', 'b'].forEach(function (n) { var f = new File(d + '/' + n + '.txt'); f.open('w'); f.write(n === 'a' ? 'new' : 'old'); f.close(); });",
+    )
+    .unwrap();
+    crate::script::files::COPY_WRITE_FAILS.with(|f| f.set(true));
+    let r = run_in(&mut s, &base, "var d = Folder.userData.fsName, a = new File(d + '/a.txt'); vc.log([a.copy(d + '/b.txt'), a.error]);").unwrap();
+    crate::script::files::COPY_WRITE_FAILS.with(|f| f.set(false));
+    assert_eq!(r["log"], json!([[false, "Script file could not be written"]]));
+    assert_eq!(r["written"], json!([]), "a copy whose write failed is not named as written");
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// `copy` reads its source under the rules for reading: a source that a link to a file outside the
 /// script's places replaced after it was looked up is refused, and nothing is copied.
 #[cfg(unix)]

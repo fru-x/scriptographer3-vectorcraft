@@ -1934,11 +1934,26 @@ fn copy(host: &Host, a: &[Data]) -> Result<Data, HostError> {
     disk.charge_write(copied.len().saturating_mul(holders.saturating_add(usize::from(!itself))))?;
     // The copy takes the source's permissions, as `std::fs::copy` gives them.
     let permissions = std::fs::metadata(&source).map(|m| m.permissions());
-    let r =
-        if itself { Ok(()) } else { std::fs::write(&target, &copied).and_then(|()| permissions.and_then(|p| std::fs::set_permissions(&target, p))) };
-    if !itself && (r.is_ok() || target.exists()) {
-        disk.wrote(&target);
-    }
+    // Tests: a copy's write counts as failed without touching the target, so the naming of a
+    // failed write is reached.
+    #[cfg(test)]
+    let fails = !itself && COPY_WRITE_FAILS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let fails = false;
+    let r = if itself {
+        Ok(())
+    } else {
+        // The copy goes to a file beside the target and replaces it whole, so a write that fails
+        // partway leaves the file as it was.
+        if !fails && vectorcraft_format::write_atomic(&target, &copied).is_ok() {
+            // The file is named once its bytes are written, even if its permissions cannot be set
+            // after; a failed write left it as it was and names nothing.
+            disk.wrote(&target);
+            permissions.and_then(|p| std::fs::set_permissions(&target, p)).map_err(|_| WRITE_FAILED)
+        } else {
+            Err(WRITE_FAILED)
+        }
+    };
     // Open objects of the target hold the copy, so those opened for reading read it and closing the
     // others does not write their older bytes.
     if r.is_ok() {
@@ -2811,6 +2826,9 @@ thread_local! {
     pub(crate) static BEFORE_ALIAS_LINK: std::cell::RefCell<Option<AliasHook>> = const { std::cell::RefCell::new(None) };
     /// Tests: while set, the bytes `flush` writes fail after the file was opened for them.
     pub(crate) static FLUSH_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: while set, `copy`'s write to its destination counts as failed, and the file is not
+    /// touched.
+    pub(crate) static COPY_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: while set, `xmpWrite` fails after its checks and before it writes.
     pub(crate) static XMP_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(unix)]
