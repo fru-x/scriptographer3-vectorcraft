@@ -1152,8 +1152,8 @@ fn run_ui_part9(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Result<
         "ui.scriptographerNewFolder" => crate::scripts::new_folder(app, p),
         "ui.scriptographerEdit" => crate::scripts::edit_script(app, p),
         "ui.scriptographerTool" => {
-            app.scripts.select_tool();
-            Ok(json!({ "active": app.scripts.active_tool().is_some() }))
+            let path = p.get("path").and_then(Value::as_str).map(std::path::Path::new);
+            Ok(json!({ "active": app.scripts.select_tool(path) }))
         }
         "ui.scriptographerPalette" => app.run("window.panel", json!({ "panel": crate::panels::scriptographer::ID, "toggle": true })),
         "ui.scriptographerConsole" => app.run("window.panel", json!({ "panel": crate::panels::scriptographer_console::ID, "toggle": true })),
