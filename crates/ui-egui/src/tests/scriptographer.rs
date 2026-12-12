@@ -186,9 +186,9 @@ fn a_tool_script_draws_with_the_mouse_one_undo_step_per_drag() {
     // Choosing one of the app's tools gives the canvas back to it.
     app.select_tool("selection");
     assert!(!pointer(&mut app, Down, 0.0));
-    assert!(app.scripts.tool().is_some(), "the tool script stays assigned to the Scriptographer Tool");
-    // The Scriptographer Tool's button makes it the active tool again.
-    app.scripts.select_tool();
+    assert!(app.scripts.tools().next().is_some(), "the tool script's button stays");
+    // Its button makes its tool the active tool again.
+    assert!(app.scripts.select_tool(Some(&path.0)));
     assert!(pointer(&mut app, Down, 0.0));
 }
 
@@ -296,16 +296,22 @@ fn an_animation_goes_on_after_the_user_moves_its_object() {
 /// A tool script that draws a circle where the mouse goes down.
 const TOOL: &str = "function onMouseDown(event) { Path.circle({ center: event.point, radius: 5 }) }";
 
-/// There is one Scriptographer Tool button: running a tool script replaces the one it stood for.
+/// Each running tool script has its button, and the one run last has the active tool. Running one
+/// that runs starts it anew: each file runs once at most.
 #[test]
-fn a_tool_script_replaces_the_previous_one() {
+fn each_tool_script_has_its_button() {
     let (mut app, _) = app();
     let (first, second) = (tempfile_path::Path::new(TOOL), tempfile_path::Path::new(TOOL));
-    for path in [&first, &second] {
+    for path in [&first, &second, &first] {
         app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     }
-    assert_eq!(app.scripts.running_paths(), std::collections::BTreeSet::from([second.0.clone()]), "only the second one is loaded");
-    assert_eq!(app.scripts.tool(), Some(second.0.as_path()));
+    let tools: Vec<&std::path::Path> = app.scripts.tools().collect();
+    assert_eq!(tools, [second.0.as_path(), first.0.as_path()], "the first one ran anew, after the second");
+    assert_eq!(app.scripts.active_tool(), Some(first.0.as_path()));
+    app.run("ui.scriptographerStop", json!({ "path": first.0.to_string_lossy() })).unwrap();
+    let tools: Vec<&std::path::Path> = app.scripts.tools().collect();
+    assert_eq!(tools, [second.0.as_path()], "a stopped script's button goes");
+    assert_eq!(app.scripts.active_tool(), None, "and the app's tool is the active one again");
 }
 
 /// A script works in every open document: its animation goes on in its own document while another
@@ -394,7 +400,7 @@ fn the_tool_works_in_every_document() {
     app.run("file.close", json!({})).unwrap();
     dont_save(&mut app);
     frame_due(&mut app, &ctx, 1.0);
-    assert_eq!(app.scripts.tool(), Some(tool.0.as_path()), "it stays the Scriptographer Tool's");
+    assert_eq!(app.scripts.active_tool(), Some(tool.0.as_path()), "its tool stays the active tool");
     assert!(pointer(&mut app, vectorcraft_tools::PointerKind::Down, 50.0));
     assert_eq!(children(&app), 3, "and draws in the first document");
     assert!(app.scripts.log().iter().all(|l| !l.error));
@@ -460,6 +466,8 @@ fn scripts_wake_the_app_when_their_timers_are_due() {
     let next = wait(&mut app, 1.5);
     assert!(next > 0.9 && next <= 1.0, "then a second on: {next}");
     assert_eq!(app.scripts.log().iter().filter(|l| l.text == "tick").count(), 1);
+    // The ticking script goes on beside others: it stops here.
+    app.run("ui.scriptographerStop", json!({ "path": path.0.to_string_lossy() })).unwrap();
     let temp = TempFolder::new("wobble-idle");
     crate::scripts::set_up_script_folders(&mut app, &temp.0, None);
     app.run("ui.scriptographerRun", json!({ "path": temp.0.join("Scripts").join("Wobble.js").to_string_lossy() })).unwrap();
@@ -564,7 +572,7 @@ fn overlays_show_where_the_handlers_drew() {
     assert!(shown[0].width() < 20.0 && shown[0].height() < 20.0, "only the area drawn: {shown:?}");
 }
 
-/// While the Scriptographer Tool is the active tool, the canvas shows its pencil.
+/// While a tool script's tool is the active tool, the canvas shows its pencil.
 #[test]
 fn the_tool_has_its_own_cursor() {
     let (mut app, _) = app();
@@ -577,7 +585,7 @@ fn the_tool_has_its_own_cursor() {
 }
 
 /// Choosing one of the app's tools by command, as menus, the task bar and the control channel do,
-/// ends the Scriptographer Tool's turn as the toolbar does.
+/// ends the tool script's turn as the toolbar does.
 #[test]
 fn a_tool_chosen_by_command_takes_over_from_the_script_tool() {
     let (mut app, _) = app();
@@ -586,7 +594,7 @@ fn a_tool_chosen_by_command_takes_over_from_the_script_tool() {
     assert!(app.scripts.active_tool().is_some());
     app.run("tool.select", json!({ "tool": "rectangle" })).unwrap();
     assert!(app.scripts.active_tool().is_none(), "the canvas is the rectangle tool's");
-    assert!(app.scripts.tool().is_some(), "the script stays assigned to the Scriptographer Tool");
+    assert!(app.scripts.tools().next().is_some(), "the script's button stays");
 }
 
 /// A tool script with key handlers gets the plain keys typed on the canvas before the app: the
@@ -617,7 +625,7 @@ fn a_tool_script_gets_the_plain_keys() {
 #[test]
 fn quit_shuts_the_scripts_down() {
     let (mut app, _) = app();
-    let path = tempfile_path::Path::new("script.keepAlive = true\nfunction onFrame() {}\nfunction onShutdown() { console.log('shut down') }");
+    let path = tempfile_path::Path::new("function onFrame() {}\nfunction onShutdown() { console.log('shut down') }");
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     app.run("file.new", json!({})).unwrap();
     app.session.active_mut().unwrap().mark_saved();
@@ -632,20 +640,21 @@ fn quit_shuts_the_scripts_down() {
 #[test]
 fn the_close_button_shuts_the_scripts_down() {
     let (mut app, _) = app();
-    let path = tempfile_path::Path::new("script.keepAlive = true\nfunction onFrame() {}\nfunction onShutdown() { console.log('shut down') }");
+    let path = tempfile_path::Path::new("function onFrame() {}\nfunction onShutdown() { console.log('shut down') }");
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     app.session.active_mut().unwrap().mark_saved();
     assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Close));
     assert!(app.scripts.log().iter().any(|l| l.text == "shut down"));
 }
 
-/// A tool script that throws as its tool is picked is no longer the Scriptographer Tool's.
+/// A tool script that throws as its tool is picked stops, and has no button.
 #[test]
-fn a_tool_script_that_fails_is_no_longer_the_tools() {
+fn a_tool_script_that_fails_has_no_button() {
     let (mut app, _) = app();
     let path = tempfile_path::Path::new("function onMouseDown() {}\ntool.onActivate = function() { throw new Error('no') }");
     assert!(app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).is_err());
-    assert_eq!(app.scripts.tool(), None);
+    assert_eq!(app.scripts.tools().next(), None);
+    assert_eq!(app.scripts.active_tool(), None);
 }
 
 /// A script whose handler throws stops, as one whose frame throws does.
@@ -788,7 +797,7 @@ fn the_app_asks_about_a_script_that_isnt_responding() {
     let asks = |app: &VectorcraftApp| top_key(app).as_deref() == Some(NOT_RESPONDING);
     // A frame that works for a second, once:
     let slow = tempfile_path::Path::new(
-        "script.keepAlive = true\nvar done = false\nfunction onFrame() { if (!done) { done = true; var end = Date.now() + 1000; while (Date.now() < end) {} } }",
+        "var done = false\nfunction onFrame() { if (!done) { done = true; var end = Date.now() + 1000; while (Date.now() < end) {} } }",
     );
     app.run("ui.scriptographerRun", json!({ "path": slow.0.to_string_lossy() })).unwrap();
     // Paper.js's own frame after the script ran, then the slow one, at 1.1:
@@ -1048,23 +1057,27 @@ fn new_items_take_the_apps_paint() {
     assert_eq!(circle.appearance.stroke().map(|s| s.width), Some(3.0));
 }
 
-/// As in Scriptographer, running a script stops the ones that run, unless they set
-/// `script.keepAlive`, and `script.file` is the script's file.
+/// Running a script leaves the others running, and one with nothing left to do ends, its `onStop`
+/// first. `script.file` is the script's file.
 #[test]
-fn a_script_stops_the_others_unless_they_keep_alive() {
+fn a_script_leaves_the_others_running() {
     let (mut app, _) = app();
-    let kept = tempfile_path::Path::new("script.keepAlive = true\nfunction onFrame() {}");
+    let first = tempfile_path::Path::new("function onFrame() {}");
     let other = tempfile_path::Path::new("function onFrame() {}");
-    let next = tempfile_path::Path::new("console.log(script.file == null, script.directory != null)");
-    for path in [&kept, &other, &next] {
+    let next = tempfile_path::Path::new("console.log(script.file == null, script.directory != null)\nfunction onStop() { console.log('done') }");
+    for path in [&first, &other, &next] {
         app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     }
-    // The last one has run once its view updated.
+    // The last one ends once Paper.js's own frame after it ran has run.
     let ctx = ctx(&app);
-    frame_due(&mut app, &ctx, 0.5);
-    frame_due(&mut app, &ctx, 0.6);
-    assert_eq!(app.scripts.running_paths(), std::collections::BTreeSet::from([kept.0.clone()]));
-    assert!(app.scripts.log().iter().any(|l| l.text == "false true"), "script.file and script.directory");
+    let mut now = 0.5;
+    while app.scripts.running_paths().contains(&next.0) && now < 3.0 {
+        frame_due(&mut app, &ctx, now);
+        now += 0.1;
+    }
+    assert_eq!(app.scripts.running_paths(), std::collections::BTreeSet::from([first.0.clone(), other.0.clone()]));
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(log[..2], ["false true", "done"], "script.file and script.directory, then its end");
 }
 
 /// The `__init__` scripts of the scripts folders run by themselves once a document is open, and
@@ -1074,7 +1087,7 @@ fn init_scripts_run_by_themselves() {
     let (mut app, _) = app();
     let folder = TempFolder::new("init");
     std::fs::create_dir_all(folder.0.join("Tools")).unwrap();
-    std::fs::write(folder.0.join("Tools").join("__init__.js"), "script.keepAlive = true\nconsole.log('ready')").unwrap();
+    std::fs::write(folder.0.join("Tools").join("__init__.js"), "console.log('ready')").unwrap();
     std::fs::write(folder.0.join("a.js"), "").unwrap();
     app.ui.scriptographer_folders = vec![folder.script_folder("Mine")];
     frame_due(&mut app, &egui::Context::default(), 0.0);
@@ -1092,7 +1105,7 @@ fn init_scripts_run_by_themselves() {
 fn init_scripts_are_found_among_the_entries_the_panel_lists() {
     let (mut app, _) = app();
     let folder = TempFolder::new("init-many");
-    std::fs::write(folder.0.join("__init__.js"), "script.keepAlive = true\nconsole.log('first')").unwrap();
+    std::fs::write(folder.0.join("__init__.js"), "console.log('first')").unwrap();
     for i in 0..crate::scripts::MAX_ENTRIES {
         std::fs::write(folder.0.join(format!("a{i:05}.txt")), "").unwrap();
     }
@@ -1153,7 +1166,7 @@ fn an_open_scripts_preferences_reach_its_next_run() {
 }
 
 /// A tool script hears when the user picks its tool and another one, as Paper.js's onActivate and
-/// onDeactivate; `ui.scriptographerTool` picks it.
+/// onDeactivate; `ui.scriptographerTool {path}` picks it, as its button does.
 #[test]
 fn a_tool_script_hears_when_its_tool_is_picked() {
     let (mut app, _) = app();
@@ -1164,11 +1177,11 @@ fn a_tool_script_hears_when_its_tool_is_picked() {
     let log = |app: &VectorcraftApp| app.scripts.log().iter().map(|l| l.text.clone()).collect::<Vec<_>>();
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     frame_due(&mut app, &ctx, 0.1);
-    assert_eq!(log(&app), ["activate"], "assigned, it is the active tool");
+    assert_eq!(log(&app), ["activate"], "run, it is the active tool");
     app.select_tool("rectangle");
     frame_due(&mut app, &ctx, 0.2);
     assert_eq!(log(&app), ["activate", "deactivate"]);
-    assert_eq!(app.run("ui.scriptographerTool", json!({})).unwrap()["active"], true);
+    assert_eq!(app.run("ui.scriptographerTool", json!({ "path": path.0.to_string_lossy() })).unwrap()["active"], true);
     frame_due(&mut app, &ctx, 0.3);
     assert_eq!(log(&app), ["activate", "deactivate", "activate"]);
 }
@@ -1179,8 +1192,7 @@ fn a_tool_script_hears_when_its_tool_is_picked() {
 fn app_handlers_run_on_app_events() {
     let (mut app, _) = app();
     let path = tempfile_path::Path::new(
-        "script.keepAlive = true\n\
-         function onAppActivate() { console.log('front') }\n\
+        "function onAppActivate() { console.log('front') }\n\
          function onAppDeactivate() { console.log('behind') }\n\
          function onStop() { console.log('stop') }\n\
          function onFrame() {}",
@@ -1555,8 +1567,7 @@ fn an_effect_changes_nothing_but_what_it_draws() {
              Path.circle({ center: [300, 300], radius: 5 })\n\
              event.item.name = 'meddled'\n\
              return event.art\n\
-         } })\n\
-         script.keepAlive = true",
+         } })",
     );
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     let ctx = ctx(&app);
@@ -1610,8 +1621,7 @@ fn an_effect_follows_a_drag_with_the_selection_tool() {
     let (mut app, id) = app();
     let path = tempfile_path::Path::new(&format!(
         "new Effect({{ type: 'same', label: 'Same', parameters: {{}}, onApply: function(event) {{ return event.art }} }})\n\
-         project.getItemByKey({id}).addEffect({{ type: 'same' }})\n\
-         script.keepAlive = true"
+         project.getItemByKey({id}).addEffect({{ type: 'same' }})"
     ));
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     let ctx = ctx(&app);
@@ -1653,8 +1663,7 @@ fn drawn_while_dragged(interactive: bool) -> (f64, f64) {
     let (mut app, id) = app();
     let path = tempfile_path::Path::new(&format!(
         "new Effect({{ type: 'same', label: 'Same', interactive: {interactive}, parameters: {{}}, onApply: function(event) {{ return event.art }} }})\n\
-         project.getItemByKey({id}).addEffect({{ type: 'same' }})\n\
-         script.keepAlive = true"
+         project.getItemByKey({id}).addEffect({{ type: 'same' }})"
     ));
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     let ctx = ctx(&app);
@@ -1707,8 +1716,7 @@ fn an_interactive_effect_keeps_its_drawing_between_the_steps_of_a_drag() {
              event.art.position += [100, 0]\n\
              return event.art\n\
          }} }})\n\
-         project.getItemByKey({id}).addEffect({{ type: 'aside' }})\n\
-         script.keepAlive = true"
+         project.getItemByKey({id}).addEffect({{ type: 'aside' }})"
     ));
     app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
     let ctx = ctx(&app);

@@ -68,6 +68,9 @@ pub enum Work {
     Activate(bool),
     /// Calls the script's handler of that name, one of [`crate::HANDLERS`], when it has one.
     Handler(&'static str),
+    /// Stops the script: its `onStop` runs, then its tool, palettes and timers go
+    /// ([`crate::Runtime::stop_script`]). The app then drops the worker, and the realm with it.
+    Stop,
     /// Nothing but the document the work comes with, the document `uid`: the script catches up
     /// with it, and its project becomes the active one, as the user switches documents.
     Switch(u64),
@@ -109,8 +112,9 @@ pub enum Reply {
     /// next needs a [`Work::Frame`] ([`crate::Runtime::next_turn`]), whether it defines effects, which draw in
     /// a frame once the document changed, whether it made a tool, whether that tool handles keys,
     /// the palettes that are new or changed (as [`crate::Runtime::take_palettes`] has them),
-    /// whether it has palettes open, whether it listens for keys on its `document` or `window`,
-    /// whether it set `script.keepAlive`, and what its draw handlers drew, if anything.
+    /// whether it listens for keys on its `document` or `window`, whether it keeps running
+    /// ([`crate::Runtime::keeps_running`]; the app stops it once it doesn't), and what its draw
+    /// handlers drew, if anything.
     Done {
         output: Vec<String>,
         error: Option<String>,
@@ -119,9 +123,8 @@ pub enum Reply {
         tool: bool,
         keys: bool,
         palettes: Vec<Json>,
-        open: bool,
         listening: bool,
-        keep_alive: bool,
+        running: bool,
         overlay: Option<Overlay>,
         /// The view's transform from the document, `[a, b, c, d, tx, ty]`, when the script changed
         /// it (zoom, center, rotation): the window's to take.
@@ -154,8 +157,8 @@ impl<E: Engine> Script<E> {
     /// A runtime whose view has the given size, for the script `setup` describes.
     fn new(size: (f64, f64), setup: &Setup) -> Result<Self, Error> {
         let mut runtime = Runtime::<E>::with_documents()?;
-        runtime.set_script(setup)?;
         let scope = runtime.create_scope(size.0, size.1)?;
+        runtime.set_script(&scope, setup)?;
         Ok(Self { runtime, scope, pending: Default::default(), styles: Vec::new(), overlay: None, window: (None, None) })
     }
 
@@ -242,9 +245,10 @@ impl<E: Engine> Script<E> {
                 prevented = Some(result.as_ref().is_ok_and(|prevented| *prevented));
                 result.map(|_| ())
             }
-            Work::Palette(id, event) => self.runtime.palette_event(id, event),
+            Work::Palette(id, event) => self.runtime.palette_event(&self.scope, id, event),
             Work::Activate(active) => self.runtime.activate_tool(&self.scope, active),
-            Work::Handler(name) => self.runtime.call_handler(name).map(|_| ()),
+            Work::Handler(name) => self.runtime.call_handler(&self.scope, name).map(|_| ()),
+            Work::Stop => self.runtime.stop_script(&self.scope),
             Work::Switch(_) | Work::Draw => Ok(()),
             Work::Settle(id, answer) => self.runtime.settle(id, answer),
             #[cfg(target_arch = "wasm32")]
@@ -314,17 +318,17 @@ impl<E: Engine> Script<E> {
         crate::binding::keep_added_fonts(self.runtime.host());
         let tool = self.runtime.has_tool(&self.scope).unwrap_or(false);
         let keys = tool && self.runtime.has_key_handlers(&self.scope).unwrap_or(false);
-        let (palettes, error) = match self.runtime.take_palettes() {
+        let (palettes, error) = match self.runtime.take_palettes(&self.scope) {
             Ok(palettes) => (palettes, error),
             Err(e) => (Vec::new(), error.or(Some(e.to_string()))),
         };
         // How long until the next turn, which the app counts from when the reply arrives: the
         // runtime keeps its own clock.
         let wake = self.runtime.next_turn().map(|due| (due - self.runtime.time()).max(0.0));
-        let (effects, open) = (self.runtime.has_effects(), self.runtime.has_palettes());
+        let effects = self.runtime.has_effects();
         let listening = self.runtime.has_key_listeners().unwrap_or(false);
-        let keep_alive = self.runtime.keep_alive().unwrap_or(false);
-        let error = match self.runtime.keep_preferences() {
+        let running = self.runtime.keeps_running(&self.scope).unwrap_or(false);
+        let error = match self.runtime.keep_preferences(&self.scope) {
             Ok(()) => error,
             Err(e) => error.or(Some(e.to_string())),
         };
@@ -338,9 +342,8 @@ impl<E: Engine> Script<E> {
             tool,
             keys,
             palettes,
-            open,
             listening,
-            keep_alive,
+            running,
             overlay,
             view,
             layer,
@@ -387,9 +390,8 @@ impl Worker {
                             tool: false,
                             keys: false,
                             palettes: Vec::new(),
-                            open: false,
                             listening: false,
-                            keep_alive: false,
+                            running: false,
                             overlay: None,
                             view: None,
                             layer: None,

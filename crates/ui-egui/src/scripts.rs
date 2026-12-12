@@ -6,9 +6,11 @@
 //! sends it its work with the document as it is, waits a moment for what it changed, and goes on
 //! when it takes longer. Edits made in the meantime win over the script's. A script works in every
 //! open document, each one a project of its own and the active one its `project`: it goes on when
-//! another document is active, and when one of its documents closes. One tool script at a time is
-//! the Scriptographer Tool. A script's dialogs (`Dialog.prompt`…) show as app dialogs while it waits, its
-//! palettes (`new Palette`) as floating panels while it runs.
+//! another document is active, and when one of its documents closes. Running a script leaves the
+//! others running; running one that runs starts it anew. A script ends once nothing keeps it
+//! running, and stopping one calls its `onStop` first. Each running tool script has its button at
+//! the end of the Tools panel's rail, until it stops. A script's dialogs (`Dialog.prompt`…) show
+//! as app dialogs while it waits, its palettes (`new Palette`) as floating panels while it runs.
 //!
 //! `ui.scriptographerRun {path?}` runs a script (without a path it asks for the file),
 //! `ui.scriptographerStop` stops the running ones and `ui.scriptographerEvaluate {code}` runs a line in the
@@ -90,11 +92,9 @@ pub struct Scripts {
     view: Option<View>,
     /// The scripts folders whose `__init__` scripts ran.
     initialized: Option<Vec<ScriptFolder>>,
-    /// The tool script the Scriptographer Tool button stands for: the last one run, until it fails.
-    tool: Option<ToolScript>,
-    /// Whether the Scriptographer Tool is the active tool: the canvas then sends its pointer events to
-    /// the tool script.
-    tool_active: bool,
+    /// The running tool script whose tool is the active tool, by its id: the canvas then sends it
+    /// its pointer events.
+    tool: Option<u64>,
     /// Whether the user is dragging with the tool script: from the button going down to it going up.
     dragging: bool,
     /// The keys typed on the canvas that wait for the scripts listening for them, in order.
@@ -143,13 +143,6 @@ pub enum EntryKind {
     },
 }
 
-/// The tool script, as the Scriptographer Tool stands for it while it runs.
-struct ToolScript {
-    path: PathBuf,
-    /// Whether its tool handles keys: it then gets the keys typed on the canvas before the app.
-    keys: bool,
-}
-
 /// A script that runs, on its thread.
 struct Running {
     /// Names it for the dialog it waits on.
@@ -164,8 +157,12 @@ struct Running {
     /// Each document after the script's last change in it (`DocState::uid`): while it is still the
     /// document, the next change there adds to the same undo step.
     last: Vec<(u64, Arc<Document>)>,
-    /// Whether the script made a tool: it then keeps running, as the Scriptographer Tool's.
+    /// Whether the script made a tool: it then has its button in the Tools panel's rail.
     tool: bool,
+    /// Whether its tool handles keys: it then gets the keys typed on the canvas before the app.
+    keys: bool,
+    /// Whether it was told last that its tool is the active tool ([`Scripts::tool`]).
+    activated: bool,
     /// When it next needs a frame, as its last work said: when its next timer is due (`onFrame`,
     /// intervals). The runtime keeps its own clock and says how long until then.
     wake: Option<Instant>,
@@ -195,15 +192,11 @@ struct Running {
     cancelled_pick: bool,
     /// Its palettes (`new Palette`), as they show.
     palettes: Vec<PaletteView>,
-    /// Whether it has palettes open, as its last work said: it then keeps running.
-    open: bool,
-    /// Whether it listens for keys on its `document` or `window`: it then keeps running too.
+    /// Whether it listens for keys on its `document` or `window`.
     listening: bool,
     /// Its answers to the keys sent to its `document` ([`Held`]), in order, until matched.
     answers: VecDeque<bool>,
-    /// Whether it set `script.keepAlive`: it then goes on when another script runs.
-    keep_alive: bool,
-    /// What its draw handlers last drew, if anything: it then keeps running.
+    /// What its draw handlers last drew, if anything.
     overlay: Option<Drawn>,
     /// What it asked of the documents in its work, by the ids its answers name: the app does it
     /// once the work is done ([`perform`]).
@@ -249,6 +242,7 @@ enum Kind {
     Palette,
     Activate,
     Handler,
+    Stop,
     Switch,
     Draw,
     Settle,
@@ -286,14 +280,14 @@ impl Scripts {
         self.running.iter().chain(&self.console).filter_map(wait).reduce(f64::min)
     }
 
-    /// The tool script the Scriptographer Tool button stands for.
-    pub fn tool(&self) -> Option<&Path> {
-        self.tool.as_ref().map(|t| t.path.as_path())
+    /// The files of the running tool scripts, in the order they ran: each has its button.
+    pub fn tools(&self) -> impl Iterator<Item = &Path> {
+        self.running.iter().filter(|s| s.tool).filter_map(|s| s.path.as_deref())
     }
 
-    /// The tool script, while the Scriptographer Tool is the active tool.
+    /// The tool script whose tool is the active tool.
     pub fn active_tool(&self) -> Option<&Path> {
-        self.tool().filter(|_| self.tool_active)
+        self.running.iter().find(|s| Some(s.id) == self.tool).and_then(|s| s.path.as_deref())
     }
 
     /// Whether the user is dragging with the active tool script, which changes the document on
@@ -302,37 +296,26 @@ impl Scripts {
         self.dragging && self.active_tool().is_some()
     }
 
-    /// Makes the Scriptographer Tool the active tool, when a tool script is assigned to it.
-    pub fn select_tool(&mut self) {
-        self.tool_active = self.tool.is_some();
-        self.activate_tool(self.tool_active);
+    /// Makes the tool of the running tool script `path` the active tool, or without one, the
+    /// newest tool script's. Returns whether there is one. The scripts learn whose tool the user
+    /// picked or left with their next work ([`pump`]).
+    pub fn select_tool(&mut self, path: Option<&Path>) -> bool {
+        let tool = self.running.iter().rev().find(|s| s.tool && path.is_none_or(|path| s.path.as_deref() == Some(path)));
+        self.tool = tool.map(|s| s.id).or(self.tool);
+        tool.is_some()
     }
 
-    /// Tells the tool scripts the user picked their tool, or another one.
-    fn activate_tool(&mut self, active: bool) {
-        for script in self.running.iter_mut().filter(|s| s.tool) {
-            script.queued.push_back(Work::Activate(active));
-        }
-    }
-
-    /// Unloads the tool scripts the Scriptographer Tool no longer stands for, and lets the tool go
-    /// when its script stopped.
+    /// Lets the active tool go when its script stopped: the app's own tool is the active one again.
     fn tidy(&mut self) {
-        let tool = self.tool.as_ref().map(|t| t.path.clone());
-        self.running.retain(|s| !s.tool || s.path == tool);
-        if !self.running.iter().any(|s| s.tool) {
+        if !self.running.iter().any(|s| Some(s.id) == self.tool) {
             self.tool = None;
-            self.tool_active = false;
         }
     }
 
     /// Makes the app's own tools active again: the canvas no longer sends pointer events to the
-    /// tool script, which stays assigned to the Scriptographer Tool.
+    /// tool script, whose button stays.
     pub fn deselect_tool(&mut self) {
-        if self.tool_active {
-            self.tool_active = false;
-            self.activate_tool(false);
-        }
+        self.tool = None;
     }
 
     /// The files of the running scripts.
@@ -464,17 +447,18 @@ pub(crate) fn run(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> 
     let source = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let path = PathBuf::from(&path);
     let before = app.session.doc().map_err(|e| e.to_string())?.doc.clone();
-    // As in Scriptographer, a script stops the ones that run, unless they set `script.keepAlive`,
-    // and the tool script; run again, it replaces the one that runs from the same file.
-    app.scripts.running.retain(|s| s.path.as_deref() != Some(&path) && (s.keep_alive || s.tool));
+    // The others go on; the one that runs from the same file stops first, so it starts anew.
+    if let Some(at) = app.scripts.running.iter().position(|s| s.path.as_deref() == Some(&path)) {
+        let running = app.scripts.running.remove(at);
+        end(app, running, Instant::now() + RUN_WAIT);
+    }
     let mut script = start(app, file_name(&path), Some(path), source)?;
     let result = execute(app, &mut script, RUN_WAIT);
     let changed = !Arc::ptr_eq(&before, &app.session.doc().map_err(|e| e.to_string())?.doc);
-    let (working, running, tool) = (script.busy.is_some(), script.wake.is_some() || script.effects, script.tool);
-    if result == Ok(true) {
+    let (working, running, tool) = (script.busy.is_some(), result == Ok(true), script.tool);
+    if running {
         app.scripts.running.push(script);
     }
-    // A tool script that failed is no longer the tool's:
     app.scripts.tidy();
     result?;
     if working {
@@ -500,25 +484,35 @@ pub(crate) fn evaluate(app: &mut VectorcraftApp, p: &Value) -> Result<Value, Str
     Ok(json!({ "changed": changed }))
 }
 
-/// `ui.scriptographerStop`: stop every running script, and the console's `onFrame` and intervals.
+/// `ui.scriptographerStop {path?}`: stop the script at `path`, or every running script, and the
+/// console's `onFrame` and intervals.
 pub(crate) fn stop(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> {
-    // One script, from the panel's menu:
-    if let Some(path) = p.get("path").and_then(Value::as_str).map(PathBuf::from) {
-        let stopped = app.scripts.running.iter().filter(|s| s.path.as_ref() == Some(&path)).count();
-        app.scripts.running.retain(|s| s.path.as_ref() != Some(&path));
-        if app.scripts.tool.as_ref().is_some_and(|t| t.path == path) {
-            (app.scripts.tool, app.scripts.tool_active) = (None, false);
-        }
-        return Ok(json!({ "stopped": stopped }));
+    let path = p.get("path").and_then(Value::as_str).map(PathBuf::from);
+    let (stopping, running): (Vec<Running>, Vec<Running>) =
+        std::mem::take(&mut app.scripts.running).into_iter().partition(|s| path.is_none() || s.path == path);
+    app.scripts.running = running;
+    let stopped = stopping.len();
+    let until = Instant::now() + RUN_WAIT;
+    for script in stopping {
+        end(app, script, until);
     }
-    notify(app, "onStop");
-    let stopped = app.scripts.running.len();
-    app.scripts.running.clear();
-    app.scripts.console = None;
-    app.scripts.tool = None;
-    app.scripts.tool_active = false;
-    dialog::close_all(app);
+    if path.is_none() {
+        app.scripts.console = None;
+        dialog::close_all(app);
+    }
+    app.scripts.tidy();
     Ok(json!({ "stopped": stopped }))
+}
+
+/// Stops `script`, its `onStop` first, waiting for it until `until`; one that waits on a dialog,
+/// or still works then, stops without. Its worker goes, and its realm with it.
+fn end(app: &mut VectorcraftApp, mut script: Running, until: Instant) {
+    if script.asking.is_none() {
+        script.queued.push_back(Work::Stop);
+        if let Err(e) = pump(app, &mut script, false, until) {
+            report(app, &script.name, &e);
+        }
+    }
 }
 
 /// Stops the script with id `id`, which may be stuck: unlike [`stop`], its `onStop` isn't called.
@@ -606,6 +600,8 @@ fn start(app: &VectorcraftApp, name: String, path: Option<PathBuf>, source: Stri
         started: app.last_time,
         last: Vec::new(),
         tool: false,
+        keys: false,
+        activated: false,
         wake: None,
         effects: false,
         seen: None,
@@ -618,10 +614,8 @@ fn start(app: &VectorcraftApp, name: String, path: Option<PathBuf>, source: Stri
         busy_since: None,
         unresponsive: false,
         palettes: Vec::new(),
-        open: false,
         listening: false,
         answers: VecDeque::new(),
-        keep_alive: false,
         overlay: None,
         actions: Vec::new(),
     })
@@ -728,7 +722,8 @@ pub(crate) fn frame(app: &mut VectorcraftApp, ctx: &egui::Context, now: f64) {
 /// each with the document as it is, and applies what each one changed. Waits for its work until
 /// `until`, but not for work that already outlasted an earlier frame: a script still working then
 /// goes on in a later frame. Returns whether the script keeps running, or the error of the work
-/// that failed.
+/// that failed. A script that nothing keeps running any more is sent [`Work::Stop`], which calls
+/// its `onStop`; once that is done, it doesn't keep running.
 fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: bool, until: Instant) -> Result<bool, String> {
     let mut sent = false;
     // The document as the work sent in this frame found it:
@@ -739,6 +734,12 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: bool, until: 
             return Ok(true);
         }
         if script.busy.is_none() {
+            // Its tool's turn as the active tool starts, or ends, before what it's sent next:
+            let activated = app.scripts.tool == Some(script.id);
+            if script.tool && script.activated != activated {
+                script.activated = activated;
+                script.queued.push_front(Work::Activate(activated));
+            }
             let work = match script.queued.pop_front() {
                 Some(work) => work,
                 None => match std::mem::take(&mut frame) {
@@ -747,14 +748,7 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: bool, until: 
                         Work::Frame
                     }
                     _ if is_drawn_stale(app, script) => Work::Draw,
-                    _ => {
-                        return Ok(script.wake.is_some()
-                            || script.effects
-                            || script.tool
-                            || script.open
-                            || script.listening
-                            || script.overlay.is_some());
-                    }
+                    _ => return Ok(true),
                 },
             };
             found = app.session.active().map(|d| d.doc.clone());
@@ -766,11 +760,18 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: bool, until: 
         };
         // Work that outlasted an earlier frame's wait isn't waited for again.
         let wait = if sent || script.busy_since.is_none() { until } else { Instant::now() };
-        let Some(Done { error, tool, keys }) = settle(app, script, wait) else {
+        let Some(Done { error, tool, keys, running }) = settle(app, script, wait) else {
             return Ok(true);
         };
         if let Some(error) = error {
             return Err(error);
+        }
+        if kind == Kind::Stop {
+            return Ok(false);
+        }
+        // Nothing keeps it running: it ends, its `onStop` first. The console lives as long as the app.
+        if !running && script.path.is_some() && script.queued.is_empty() {
+            script.queued.push_back(Work::Stop);
         }
         // Its effects draw in work that changes nothing; after work that changed the document they
         // draw at once, so they follow what it changes, as a drag in its tool:
@@ -780,18 +781,11 @@ fn pump(app: &mut VectorcraftApp, script: &mut Running, mut frame: bool, until: 
         {
             script.queued.push_back(Work::Draw);
         }
-        if kind == Kind::Execute
-            && tool
-            && let Some(path) = script.path.clone()
-        {
-            // As Scriptographer's tool button: the tool script runs, and its tool is the active
-            // tool.
-            script.tool = true;
-            if app.scripts.tool().is_none_or(|t| t != path) {
-                app.scripts.tool = Some(ToolScript { path, keys });
-                app.scripts.tool_active = true;
-                script.queued.push_back(Work::Activate(true));
-            }
+        if kind == Kind::Execute && tool && script.path.is_some() {
+            // As Scriptographer's tool buttons: the tool script gets its button, and its tool is
+            // the active tool.
+            (script.tool, script.keys) = (true, keys);
+            app.scripts.tool = Some(script.id);
         }
     }
 }
@@ -831,6 +825,7 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<()
         Work::Palette(..) => Kind::Palette,
         Work::Activate(_) => Kind::Activate,
         Work::Handler(_) => Kind::Handler,
+        Work::Stop => Kind::Stop,
         Work::Switch(_) => Kind::Switch,
         Work::Draw => Kind::Draw,
         Work::Settle(..) => Kind::Settle,
@@ -871,11 +866,13 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work) -> Result<()
     Ok(())
 }
 
-/// How a script's work ended: its error, whether it made a tool, and whether that handles keys.
+/// How a script's work ended: its error, whether it made a tool, whether that handles keys, and
+/// whether the script keeps running.
 struct Done {
     error: Option<String>,
     tool: bool,
     keys: bool,
+    running: bool,
 }
 
 /// Applies what the script's work changed as its replies come, until the work is done, the script
@@ -897,7 +894,7 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                 #[cfg(not(target_arch = "wasm32"))]
                 return None;
             }
-            Reply::Done { output, error, wake, effects, tool, keys, palettes, open, listening, keep_alive, overlay, view, layer, artboard } => {
+            Reply::Done { output, error, wake, effects, tool, keys, palettes, listening, running, overlay, view, layer, artboard } => {
                 show_output(app, output);
                 // What the script changed of its window's view and its project's active layer and
                 // artboard goes back to the document's window and current layer.
@@ -916,9 +913,7 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                 // Counted from now: the runtime says how many milliseconds until its next turn.
                 script.wake = wake.and_then(|ms| Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()).map(|wait| Instant::now() + wait);
                 script.effects = effects;
-                script.open = open;
                 script.listening = listening;
-                script.keep_alive = keep_alive;
                 // As the script left the document, its changes applied:
                 script.overlay = match (overlay, script.uid, &script.seen, &script.selection) {
                     (Some(overlay), Some(uid), Some(doc), Some(selection)) => {
@@ -933,7 +928,7 @@ fn settle(app: &mut VectorcraftApp, script: &mut Running, until: Instant) -> Opt
                     let answer = perform(app, script, &action);
                     script.queued.push_back(Work::Settle(id, answer));
                 }
-                return Some(Done { error: error.or(failed), tool, keys });
+                return Some(Done { error: error.or(failed), tool, keys, running });
             }
         }
     }
@@ -1449,8 +1444,7 @@ pub(crate) fn keys(app: &mut VectorcraftApp, ctx: &egui::Context, input: &mut Ve
     let typing = craft::ui::runtime::windows::WindowHost::of(ctx).typing() || app.ui.scriptographer_tree_keys;
     let listening: Vec<u64> =
         if !typing { app.scripts.running.iter().chain(&app.scripts.console).filter(|s| s.listening).map(|s| s.id).collect() } else { Vec::new() };
-    let handles = app.scripts.tool.as_ref().is_some_and(|t| t.keys) && app.scripts.active_tool().is_some() && app.session.active().is_some();
-    let tool = app.scripts.running.iter().find(|s| s.tool).map(|s| s.id).filter(|_| handles);
+    let tool = app.scripts.running.iter().find(|s| Some(s.id) == app.scripts.tool && s.keys).map(|s| s.id).filter(|_| app.session.active().is_some());
     if listening.is_empty() && tool.is_none() && app.scripts.held.is_empty() {
         return;
     }
@@ -1609,9 +1603,9 @@ fn paper_key(key: egui::Key, shift: bool) -> (String, Option<String>) {
     (name, character)
 }
 
-/// Sends `work` to the tool script.
+/// Sends `work` to the tool script whose tool is the active tool.
 fn to_tool(app: &mut VectorcraftApp, work: impl IntoIterator<Item = Work>) {
-    let Some(index) = app.scripts.running.iter().position(|s| s.tool) else {
+    let Some(index) = app.scripts.running.iter().position(|s| Some(s.id) == app.scripts.tool) else {
         return;
     };
     let mut script = app.scripts.running.remove(index);
@@ -1626,42 +1620,72 @@ fn to_tool(app: &mut VectorcraftApp, work: impl IntoIterator<Item = Work>) {
         work => work,
     }));
     match pump(app, &mut script, false, Instant::now() + FRAME_WAIT) {
-        Ok(_) => app.scripts.running.push(script),
+        Ok(true) => app.scripts.running.insert(index, script),
+        Ok(false) => app.scripts.push_log(format!("{} stopped", script.name), false),
         Err(e) => report(app, &script.name, &e),
     }
     app.scripts.tidy();
 }
 
-/// The canvas cursor while the Scriptographer Tool is the active tool, as Scriptographer's tool had it:
+/// The canvas cursor while a tool script's tool is the active tool, as Scriptographer's tools had it:
 /// a pencil, or the crosshair with Use Precise Cursors.
 pub(crate) fn cursor(app: &VectorcraftApp) -> Option<Cursor> {
     app.scripts.active_tool().map(|_| Cursor::Script)
 }
 
-/// The tool rail's id for the Scriptographer Tool.
-pub(crate) const TOOL_SLOT: &str = "scriptographer";
+/// The tool rail's ids of the tool scripts' buttons: this, then the script's file.
+const TOOL_SLOT: &str = "scriptographer:";
 
-/// The Scriptographer Tool's slot at the end of the Tools panel's rail once a tool script runs, as
-/// Scriptographer's tool button: its coloured pencil, its command (`ui.scriptographerTool`) named
-/// after the tool script ([`tool_state`]). Picking it makes the tool script the active tool;
-/// double-clicking it calls the script's `onEditOptions()` too ([`edit_tool_options`]).
-pub(crate) fn tool_slot() -> craft::ui::rails::ToolSlot<String> {
+/// The tool script of the tool rail's id `slot`, when it is one of theirs.
+pub(crate) fn slot_tool(slot: &str) -> Option<&Path> {
+    slot.strip_prefix(TOOL_SLOT).map(Path::new)
+}
+
+/// The tool rail's id of the button of the tool script `path`.
+pub(crate) fn tool_slot_id(path: &Path) -> String {
+    format!("{TOOL_SLOT}{}", path.to_string_lossy())
+}
+
+/// The buttons of the running tool scripts `paths` at the end of the Tools panel's rail, as
+/// Scriptographer's tool buttons: each its coloured pencil and its command
+/// (`ui.scriptographerTool {path}`), named after its script ([`tool_states`]). Picking one makes its
+/// script's tool the active tool; double-clicking it calls the script's `onEditOptions()` too
+/// ([`edit_tool_options`]).
+pub(crate) fn tool_slots(paths: &[PathBuf]) -> Vec<craft::ui::rails::ToolSlot<String>> {
     use craft::ui::primitives::IconSpec;
-    let tool = craft::ui::rails::RailTool::new(TOOL_SLOT.to_string(), craft::ui::runtime::commands::CommandRef::new("ui.scriptographerTool"))
-        .icon(IconSpec::svg(craft::behavior::IconId::new("dc-scriptographer-tool-active")));
-    // Its own place in the rail's last-used memory, past every tool's.
-    craft::ui::rails::ToolSlot::ending_group(craft::ui::rails::SlotId::MAX - 1, vec![tool])
+    use craft::ui::rails::{RailTool, SlotId, ToolSlot};
+    let count = paths.len();
+    paths
+        .iter()
+        .enumerate()
+        .map(|(at, path)| {
+            let tool = RailTool::new(tool_slot_id(path), tool_command(path))
+                .icon(IconSpec::svg(craft::behavior::IconId::new("dc-scriptographer-tool-active")));
+            // Their own places in the rail's last-used memory, past every tool's.
+            let id = SlotId::MAX - 1 - at as SlotId;
+            if at + 1 == count { ToolSlot::ending_group(id, vec![tool]) } else { ToolSlot::new(id, vec![tool]) }
+        })
+        .collect()
 }
 
-/// The state of `ui.scriptographerTool`: enabled once a tool script runs, and named after it.
-pub(crate) fn tool_state(app: &VectorcraftApp, states: &mut craft::ui::runtime::commands::CommandStates) {
+/// The command of the tool script `path`'s button.
+fn tool_command(path: &Path) -> craft::ui::runtime::commands::CommandRef {
+    craft::ui::runtime::commands::CommandRef::with_params("ui.scriptographerTool", json!({ "path": path.to_string_lossy() }))
+}
+
+/// The states of `ui.scriptographerTool`: for each running tool script's button, named after it,
+/// and without a script, enabled while one runs.
+pub(crate) fn tool_states(app: &VectorcraftApp, states: &mut craft::ui::runtime::commands::CommandStates) {
     use craft::ui::runtime::commands::{CommandRef, CommandState};
-    let assigned = app.scripts.tool().map(file_name);
-    let title = assigned.clone().unwrap_or_else(|| tl!("Scriptographer Tool").to_owned());
-    states.set(CommandRef::new("ui.scriptographerTool"), CommandState::new().enabled(assigned.is_some()).title(title));
+    for path in app.scripts.tools() {
+        states.set(tool_command(path), CommandState::new().title(file_name(path)));
+    }
+    let any = app.scripts.tools().next().is_some();
+    states.set(CommandRef::new("ui.scriptographerTool"), CommandState::new().enabled(any).title(tl!("Scriptographer Tool")));
 }
 
-/// Calls the tool script's `onEditOptions()`, as a double-click on its tool does.
+/// Calls the `onEditOptions()` of the tool script whose tool is the active tool, as a double-click
+/// on its button does.
 pub(crate) fn edit_tool_options(app: &mut VectorcraftApp) {
     to_tool(app, [Work::Handler("onEditOptions")]);
 }

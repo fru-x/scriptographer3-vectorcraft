@@ -1,8 +1,8 @@
 //! The Scriptographer panel: the scripts folders as a tree, each under its name, as the original
 //! Scriptographer's palette showed its repositories. Tool scripts (they define mouse or key
-//! handlers) have a pencil, the one the Scriptographer Tool stands for a coloured one, and running
-//! scripts a mark after their name. Double-click or Return opens a script in its editor, and opens
-//! or closes a folder; the arrow keys move through the tree and open and close folders. The footer
+//! handlers) have a pencil. Each script's row ends with its Run button, which is its Stop button
+//! while it runs: the one place that shows which scripts run. Double-click or Return opens a
+//! script in its editor, and opens or closes a folder; the arrow keys move through the tree and open and close folders. The footer
 //! has the original Scriptographer's buttons in its groups: execute the selected script and stop
 //! the running ones, edit it or show it in its folder, create a script or a folder, and at the
 //! right end, show or hide the console. The panel menu manages the folders, and opens the Paper.js
@@ -21,7 +21,7 @@ use craft::ui::display::Divider;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::menu::PanelRow;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
@@ -33,6 +33,9 @@ use crate::VectorcraftApp;
 use crate::scripts::{Entry, EntryKind};
 
 pub const ID: &str = "scriptographer";
+
+/// A script row's Run or Stop button.
+const RUN: TrailingPart = TrailingPart::new(0);
 
 /// The panel menu's commands, with their labels: manage the folders, the Paper.js reference, About
 /// Scriptographer.
@@ -104,11 +107,11 @@ pub(crate) fn menu_rows(_app: &VectorcraftApp) -> Vec<PanelRow> {
     MENU.iter().map(|(id, _)| PanelRow::Command(CommandRef::new(*id))).collect()
 }
 
-/// The panel menu's rows, named as the other panels' are; and the Scriptographer Tool's command,
-/// which the tool rail shows, enabled and named after its tool script.
+/// The panel menu's rows, named as the other panels' are; and the tool scripts' command, which
+/// their buttons in the tool rail show, named after their scripts.
 pub(crate) fn menu_states(app: &VectorcraftApp, states: &mut CommandStates) {
     super::name_rows(states, MENU.iter().map(|(id, label)| (CommandRef::new(*id), *label)));
-    crate::scripts::tool_state(app, states);
+    crate::scripts::tool_states(app, states);
 }
 
 /// The panel menu's commands run as the app's UI commands.
@@ -145,7 +148,6 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         app.ui.scriptographer_selection = craft::behavior::Selection::single(created);
     }
     let running = app.scripts.running_paths();
-    let active = app.scripts.tool().map(PathBuf::from);
     let selected = app.ui.scriptographer_selection.lead.clone();
     let script = selected.clone().filter(|p| p.is_file());
     // New scripts and folders go in the selected folder, or the selected script's.
@@ -210,14 +212,13 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                         row = row.group(open.is_open(key));
                         "folder-open"
                     }
-                    // The tool script the Scriptographer Tool stands for has the coloured pencil.
-                    EntryKind::Script { .. } if active.as_ref() == Some(key) => "dc-scriptographer-tool-active",
                     EntryKind::Script { tool: true } => "dc-scriptographer-tool",
                     EntryKind::Script { tool: false } => "file-code",
                 };
                 row = row.icon(IconSpec::svg(IconId::new(icon)));
-                if running.contains(key) {
-                    row = row.trailing_icon(IconSpec::svg(IconId::new("play")), tl!("Running"));
+                if matches!(entry.kind, EntryKind::Script { .. }) {
+                    let (icon, name) = if running.contains(key) { ("square", tl!("Stop")) } else { ("play", tl!("Run")) };
+                    row = row.trailing_part(RUN, TrailingFace::Icon(IconSpec::svg(IconId::new(icon))), name);
                 }
                 row
             });
@@ -247,6 +248,11 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
             // Double-click or Return: a script opens in its editor, a folder opens or closes.
             CollectionEvent::Activate(key) if key.is_dir() => run = Some(Action::Toggle(key)),
             CollectionEvent::Activate(key) => run = Some(Action::Command("ui.scriptographerEdit", json!({ "path": key.to_string_lossy() }))),
+            // A row's Run button runs its script, its Stop button stops it.
+            CollectionEvent::Item(key, RowEvent::Trailing { part: RUN, .. }) => {
+                let id = if running.contains(&key) { "ui.scriptographerStop" } else { "ui.scriptographerRun" };
+                run = Some(Action::Command(id, json!({ "path": key.to_string_lossy() })));
+            }
             // Return or a click away commits a rename; Escape drops it.
             CollectionEvent::Rename(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
                 if let Some(rename) = edit.value().filter(|r| !r.name.trim().is_empty()) {
