@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value as Json;
 use vectorcraft_doc::{Document, NodeId, Selection};
 
-use crate::overlay::{Overlay, View};
+use crate::overlay::{Image, Overlay, View};
 use crate::{
     Action, Documents, Effects, Engine, Error, Key, Modifiers, MouseEvent, OpenDocument, PaletteEvent, Patch, PlatformEngine, Runtime, Scope,
     Selected, Setup,
@@ -116,6 +116,11 @@ pub enum Reply {
     /// ([`crate::Runtime::keeps_running`]; the app stops it once it doesn't), and what its draw
     /// handlers drew, if anything.
     Done {
+        /// The cursor its tool asks for (`tool.cursor`), when it has a tool and asks for one.
+        cursor: Option<String>,
+        /// What the canvas components of its palettes drew, by palette and name: those laid out
+        /// anew and those whose `revision` changed.
+        canvases: Vec<(u64, String, Image)>,
         output: Vec<String>,
         error: Option<String>,
         wake: Option<f64>,
@@ -151,6 +156,10 @@ struct Script<E: Engine> {
     /// The window's view and the document's current layer its last work started from, which its
     /// `Done` compares with what the script left.
     window: (Option<View>, Option<NodeId>),
+    /// The `revision` of each canvas component of its palettes, by palette and name, as last
+    /// taken, and those laid out anew since: their drawing is taken again.
+    canvases: Vec<((u64, String), Json)>,
+    resized: Vec<(u64, String)>,
 }
 
 impl<E: Engine> Script<E> {
@@ -159,7 +168,16 @@ impl<E: Engine> Script<E> {
         let mut runtime = Runtime::<E>::with_documents()?;
         let scope = runtime.create_scope(size.0, size.1)?;
         runtime.set_script(&scope, setup)?;
-        Ok(Self { runtime, scope, pending: Default::default(), styles: Vec::new(), overlay: None, window: (None, None) })
+        Ok(Self {
+            runtime,
+            scope,
+            pending: Default::default(),
+            styles: Vec::new(),
+            overlay: None,
+            window: (None, None),
+            canvases: Vec::new(),
+            resized: Vec::new(),
+        })
     }
 
     fn handle(&mut self, request: Request) -> Vec<Reply> {
@@ -245,7 +263,12 @@ impl<E: Engine> Script<E> {
                 prevented = Some(result.as_ref().is_ok_and(|prevented| *prevented));
                 result.map(|_| ())
             }
-            Work::Palette(id, event) => self.runtime.palette_event(&self.scope, id, event),
+            Work::Palette(id, event) => {
+                if let PaletteEvent::Resize { name, .. } = &event {
+                    self.resized.push((id, name.clone()));
+                }
+                self.runtime.palette_event(&self.scope, id, event)
+            }
             Work::Activate(active) => self.runtime.activate_tool(&self.scope, active),
             Work::Handler(name) => self.runtime.call_handler(&self.scope, name).map(|_| ()),
             Work::Stop => self.runtime.stop_script(&self.scope),
@@ -256,6 +279,9 @@ impl<E: Engine> Script<E> {
             #[cfg(target_arch = "wasm32")]
             Work::Picked(picked) => self.runtime.picked(picked),
         };
+        // Its projects' `change` handlers hear what the work changed; what they change themselves,
+        // after the next unit of work.
+        let emitted = self.runtime.emit_changes(&self.scope).map(|_| ());
         let mut replies = Vec::new();
         #[cfg(target_arch = "wasm32")]
         replies.extend(self.runtime.take_question().map(Reply::Ask));
@@ -279,7 +305,7 @@ impl<E: Engine> Script<E> {
         };
         let drawn = drawn.map(|overlay| self.overlay = overlay);
         replies.extend(prevented.map(|prevented| Reply::Key { prevented }));
-        replies.push(self.done(result.and(changes).and(actions).and(drawn).err().map(|e| e.to_string())));
+        replies.push(self.done(result.and(emitted).and(changes).and(actions).and(drawn).err().map(|e| e.to_string())));
         replies
     }
 
@@ -318,8 +344,13 @@ impl<E: Engine> Script<E> {
         crate::binding::keep_added_fonts(self.runtime.host());
         let tool = self.runtime.has_tool(&self.scope).unwrap_or(false);
         let keys = tool && self.runtime.has_key_handlers(&self.scope).unwrap_or(false);
+        let cursor = if tool { self.runtime.tool_cursor(&self.scope).ok().flatten() } else { None };
         let (palettes, error) = match self.runtime.take_palettes(&self.scope) {
             Ok(palettes) => (palettes, error),
+            Err(e) => (Vec::new(), error.or(Some(e.to_string()))),
+        };
+        let (canvases, error) = match self.take_canvases(&palettes) {
+            Ok(canvases) => (canvases, error),
             Err(e) => (Vec::new(), error.or(Some(e.to_string()))),
         };
         // How long until the next turn, which the app counts from when the reply arrives: the
@@ -335,6 +366,8 @@ impl<E: Engine> Script<E> {
         let overlay = self.overlay.take();
         let (view, layer) = self.runtime.window_changes(&self.scope, self.window.0.as_ref(), self.window.1).unwrap_or_default();
         Reply::Done {
+            cursor,
+            canvases,
             output: self.runtime.take_output(),
             error,
             wake,
@@ -348,6 +381,49 @@ impl<E: Engine> Script<E> {
             view,
             layer,
             artboard: self.runtime.chosen_artboard(),
+        }
+    }
+
+    /// What the canvas components drew that were laid out anew, or whose `revision` changed in
+    /// the `palettes` that changed.
+    fn take_canvases(&mut self, palettes: &[Json]) -> Result<Vec<(u64, String, Image)>, Error> {
+        let mut due = std::mem::take(&mut self.resized);
+        for palette in palettes {
+            let Some(id) = palette["id"].as_u64() else {
+                continue;
+            };
+            let mut found = Vec::new();
+            canvas_revisions(palette["components"].as_array().map(Vec::as_slice).unwrap_or_default(), &mut found);
+            for (name, revision) in found {
+                let key = (id, name);
+                match self.canvases.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, last)) if *last == revision => continue,
+                    Some((_, last)) => *last = revision,
+                    None => self.canvases.push((key.clone(), revision)),
+                }
+                due.push(key);
+            }
+        }
+        due.sort();
+        due.dedup();
+        let mut drawn = Vec::new();
+        for (id, name) in due {
+            if let Some(image) = self.runtime.take_canvas(&self.scope, id, &name)? {
+                drawn.push((id, name, image));
+            }
+        }
+        Ok(drawn)
+    }
+}
+
+/// The canvas components among `components` and their groups' content, by name with their
+/// `revision`.
+fn canvas_revisions(components: &[Json], found: &mut Vec<(String, Json)>) {
+    for c in components {
+        match c["type"].as_str() {
+            Some("canvas") => found.extend(c["name"].as_str().map(|name| (name.to_owned(), c["revision"].clone()))),
+            Some("group") => canvas_revisions(c["content"].as_array().map(Vec::as_slice).unwrap_or_default(), found),
+            _ => {}
         }
     }
 }
@@ -383,6 +459,8 @@ impl Worker {
                     Err(e) => {
                         // The app may have stopped the script already; then nobody listens.
                         let _ = outbox.send(Reply::Done {
+                            cursor: None,
+                            canvases: Vec::new(),
                             output: Vec::new(),
                             error: Some(e.to_string()),
                             wake: None,

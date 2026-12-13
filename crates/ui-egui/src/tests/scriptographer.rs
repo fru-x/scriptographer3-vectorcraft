@@ -1500,6 +1500,120 @@ fn palette_numbers_show_their_units() {
     }
 }
 
+/// Each change of a palette's value is an undo step of its own, named after the titled group the
+/// component is in, or else after the palette.
+#[test]
+fn a_palettes_changes_are_undo_steps_named_after_their_section() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new(
+        "new Palette('Shapes', {\n\
+             size: { type: 'group', title: 'Size', content: {\n\
+                 width: { type: 'number', label: 'W', value: 1, onChange: function(value) { new Path.Circle(new Point(50, 50), value) } }\n\
+             } },\n\
+             add: { type: 'button', value: 'Add', onClick: function() { new Path.Circle(new Point(80, 80), 5) } }\n\
+         })",
+    );
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    let ctx = ctx(&app);
+    crate::testing::install(&ctx);
+    frame_due(&mut app, &ctx, 0.5);
+    palettes_frame(&mut app, &ctx, vec![]);
+    let steps = app.session.doc().unwrap().history.undo.len();
+    for (at, (field, value)) in [("width", json!(5)), ("width", json!(6)), ("click", json!("add"))].into_iter().enumerate() {
+        set_palette(&app, field, value);
+        palettes_frame(&mut app, &ctx, vec![]);
+        settle(&mut app, &ctx, 1.0 + at as f64);
+    }
+    let labels: Vec<String> = app.session.doc().unwrap().history.undo[steps..].iter().map(|step| step.label.clone()).collect();
+    assert_eq!(labels, ["Size", "Size", "Shapes"]);
+}
+
+/// A project's `change` handlers hear what each unit of work changed in it.
+#[test]
+fn a_projects_change_handlers_hear_what_the_work_changed() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new(
+        "project.on('change', function(event) { console.log('changed', event.content) })\n\
+         new Palette('Shapes', { add: { type: 'button', value: 'Add', onClick: function() { new Path.Circle(new Point(80, 80), 5) } } })",
+    );
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    let ctx = ctx(&app);
+    crate::testing::install(&ctx);
+    frame_due(&mut app, &ctx, 0.5);
+    palettes_frame(&mut app, &ctx, vec![]);
+    set_palette(&app, "click", json!("add"));
+    palettes_frame(&mut app, &ctx, vec![]);
+    settle(&mut app, &ctx, 1.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"changed true"), "{log:?}");
+}
+
+/// The canvas shows the cursor a tool script's tool asks for.
+#[test]
+fn a_tool_script_shows_the_cursor_its_tool_asks_for() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new("function onMouseDown() {}\ntool.cursor = 'crosshair'");
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    let ctx = ctx(&app);
+    settle(&mut app, &ctx, 0.5);
+    assert_eq!(crate::scripts::cursor(&app), Some(vectorcraft_tools::Cursor::Crosshair));
+}
+
+/// A palette's canvas shows what it draws at the size it is laid out at, and the pointer in it goes
+/// to its `onPointer`.
+#[test]
+fn a_palettes_canvas_shows_what_it_draws_and_hears_the_pointer() {
+    let (mut app, _) = app();
+    let path = tempfile_path::Path::new(
+        "new Palette('Pad', {\n\
+             pad: { type: 'canvas', label: 'Pad', height: 40,\n\
+                 onDraw: function(event) { event.context.fillStyle = 'red'; event.context.fillRect(0, 0, 4000, 4000) },\n\
+                 onPointer: function(event) { console.log(event.type, event.count) } }\n\
+         })",
+    );
+    app.run("ui.scriptographerRun", json!({ "path": path.0.to_string_lossy() })).unwrap();
+    let ctx = ctx(&app);
+    crate::testing::install(&ctx);
+    frame_due(&mut app, &ctx, 0.5);
+    // Laid out, the canvas tells the script its size; the script draws, and the palette shows it.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+    let (mut red, mut rect) = (None, None);
+    for at in 0..6 {
+        let mut out =
+            crate::testing::part_frame_uploads(&mut app, &ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |app, ui| {
+                app.tick(ui.ctx());
+                app.ui(ui);
+            });
+        red = red.or_else(|| {
+            out.textures_delta.set.iter().find_map(|(id, deltas)| {
+                deltas
+                    .iter()
+                    .any(|delta| {
+                        let egui::ImageData::Color(image) = &delta.image;
+                        image.pixels.first() == Some(&egui::Color32::RED)
+                    })
+                    .then_some(*id)
+            })
+        });
+        rect = rect.or_else(|| {
+            out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Mesh(mesh) if Some(mesh.texture_id) == red => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+        });
+        out.textures_delta.clear();
+        settle(&mut app, &ctx, 1.0 + f64::from(at));
+    }
+    let rect = rect.expect("the palette shows what the canvas drew");
+    let press =
+        |pressed| egui::Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    palettes_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(rect.center()), press(true)]);
+    palettes_frame(&mut app, &ctx, vec![press(false)]);
+    settle(&mut app, &ctx, 8.0);
+    let log: Vec<&str> = app.scripts.log().iter().map(|l| l.text.as_str()).collect();
+    assert!(log.contains(&"down 1") && log.iter().any(|l| l.starts_with("up")), "{log:?}");
+}
+
 /// A palette's menu entries are in its menu, not in its body: picking one runs its `onSelect`.
 #[test]
 fn a_palettes_menu_runs_its_entries() {

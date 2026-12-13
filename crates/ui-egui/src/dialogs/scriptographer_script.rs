@@ -14,6 +14,7 @@
 //! A script that hasn't finished its work for a while is asked about, as browsers ask about a page
 //! that hangs ([`NotResponding`]): Wait asks again later, Stop stops it.
 
+use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::theme::Srgba;
 use craft::ui::buttons::Button;
@@ -22,13 +23,14 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
-use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::sections::{DialogRole, FooterButton, Section};
 use craft::ui::text::{NumberField, TextField};
 use egui::Ui;
 use serde_json::{Map, Value, json};
+use vectorcraft_scriptographer::{Modifiers, MouseEvent};
 
 use crate::VectorcraftApp;
 
@@ -71,13 +73,24 @@ impl StackDialog for ScriptDialog {
                     Text::new(message.to_owned()).show(ui);
                 }
                 let components = question["components"].as_array().map(Vec::as_slice).unwrap_or_default();
-                components_shown(ui, components, values)
+                components_shown(ui, components, values, &[])
             })
         });
         // The body can run twice in a pass (measure, then paint): the last run's edits count.
         for edit in shown.inner.and_then(|s| s.inner).unwrap_or_default() {
-            if let Edit::Value(name, value) = edit {
-                self.values.insert(name, value);
+            match edit {
+                Edit::Value(name, value, _) => {
+                    if let Some(components) = self.question["components"].as_array_mut() {
+                        set_shown(components, &name, "mixed", json!(false));
+                    }
+                    self.values.insert(name, value);
+                }
+                Edit::Collapse(name, collapsed) => {
+                    if let Some(components) = self.question["components"].as_array_mut() {
+                        set_shown(components, &name, "collapsed", json!(collapsed));
+                    }
+                }
+                _ => {}
             }
         }
         let answer = match self.question["type"].as_str() {
@@ -209,8 +222,7 @@ impl StackDialog for NotResponding {
 
 /// Opens the dialog for `question`, which the script with id `script` waits on.
 pub(crate) fn open(app: &mut VectorcraftApp, script: u64, question: &Value) {
-    let values =
-        question["components"].as_array().into_iter().flatten().filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["value"].clone()))).collect();
+    let values = values_of(question["components"].as_array().map(Vec::as_slice).unwrap_or_default());
     if let Some(host) = app.dialogs() {
         host.with(|h| h.open(ScriptDialog { script, question: question.clone(), values }));
     }
@@ -291,40 +303,44 @@ pub(crate) fn cancelled(question: &Value) -> Value {
 
 /// What the user did with a component, by its name.
 pub(crate) enum Edit {
-    Value(String, Value),
+    /// Set its value; `true` when the value goes on with a drag that set it before, a slider's.
+    Value(String, Value, bool),
     /// Clicked a button.
     Click(String),
+    /// Folded a titled group (`true`) or opened it.
+    Collapse(String, bool),
+    /// Laid out a canvas at a width and height in points, with its device pixels per point.
+    Laid(String, f64, f64, f64),
+    /// The pointer in a canvas, at a point in its points, with the clicks counted on a `Down`.
+    Pointer(String, MouseEvent, (f64, f64), Modifiers, u32),
 }
 
 /// The `components` of a prompt or palette, showing `values`, in a form: each with its label, a
-/// ruler or a line of text. Hidden components take no room, disabled ones are greyed, and
-/// `toolTip` shows over the row. Returns what the user changed or clicked.
-pub(crate) fn components_shown(ui: &mut Ui, components: &[Value], values: &Map<String, Value>) -> Vec<Edit> {
+/// ruler or a line of text, groups as a column or a row under a title the user can fold, and
+/// canvases with what they drew, in `drawn` by name. Hidden components take no room, disabled ones
+/// are greyed, a mixed value shows as such, and `toolTip` shows over the row. Returns what the user
+/// did.
+pub(crate) fn components_shown(ui: &mut Ui, components: &[Value], values: &Map<String, Value>, drawn: &[(String, egui::TextureHandle)]) -> Vec<Edit> {
     let mut edits = Vec::new();
     for c in components.iter().filter(|c| c["visible"].as_bool() != Some(false) && !is_menu(c)) {
         let Some(name) = c["name"].as_str() else {
             continue;
         };
-        let value = values.get(name).unwrap_or(&Value::Null);
         let enabled = c["enabled"].as_bool().unwrap_or(true);
-        let tip = c["toolTip"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
-        let edit = ui.add_enabled_ui(enabled, |ui| component(ui, c, value, tip)).inner;
-        edits.extend(edit.map(|edit| match edit {
-            Some(value) => Edit::Value(name.to_owned(), value),
-            None => Edit::Click(name.to_owned()),
-        }));
+        ui.add_enabled_ui(enabled, |ui| component(ui, name, c, values, drawn, &mut edits));
     }
     edits
 }
 
-/// Component `c` showing `value`: `Some(Some(value))` when the user changed it, `Some(None)` when
-/// they clicked its button.
-fn component(ui: &mut Ui, c: &Value, value: &Value, tip: Option<String>) -> Option<Option<Value>> {
+/// Component `c`, `name`, showing its value of `values`: adds what the user did with it to
+/// `edits`.
+fn component(ui: &mut Ui, name: &str, c: &Value, values: &Map<String, Value>, drawn: &[(String, egui::TextureHandle)], edits: &mut Vec<Edit>) {
+    let value = values.get(name).unwrap_or(&Value::Null);
+    let tip = c["toolTip"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
     let label = label(c).map(|l| format!("{l}:")).unwrap_or_default();
     match kind(c) {
         "ruler" => {
             Divider::horizontal().show(ui);
-            None
         }
         "text" => {
             let text = Text::new(value.as_str().or(c["label"].as_str()).unwrap_or_default().to_owned());
@@ -332,7 +348,6 @@ fn component(ui: &mut Ui, c: &Value, value: &Value, tip: Option<String>) -> Opti
                 Some(tip) => text.tooltip(tip).show(ui),
                 None => text.show(ui),
             };
-            None
         }
         "button" => {
             let button = Button::new(text(value));
@@ -340,17 +355,123 @@ fn component(ui: &mut Ui, c: &Value, value: &Value, tip: Option<String>) -> Opti
                 Some(tip) => button.tooltip(tip),
                 None => button,
             };
-            clicked(&button.show(ui)).then_some(None)
+            if clicked(&button.show(ui)) {
+                edits.push(Edit::Click(name.to_owned()));
+            }
         }
-        kind => Field::new(label.clone()).show(ui, |ui, _| field(ui, &label, kind, c, value, tip.clone())).inner.flatten().map(Some),
+        "group" => group(ui, name, c, values, drawn, edits),
+        "canvas" => canvas(ui, name, c, tip, drawn, edits),
+        kind => {
+            let changed = Field::new(label.clone()).show(ui, |ui, _| field(ui, &label, kind, c, value, tip.clone())).inner.flatten();
+            edits.extend(changed.map(|(value, continues)| Edit::Value(name.to_owned(), value, continues)));
+        }
     }
 }
 
-/// The field of a component of type `kind` showing `value`. Returns the new value when it changed.
-fn field(ui: &mut Ui, label: &str, kind: &str, c: &Value, value: &Value, tip: Option<String>) -> Option<Value> {
+/// A group, `name`: its content in a column or a row, under its title when it has one, which the
+/// user can fold.
+fn group(ui: &mut Ui, name: &str, c: &Value, values: &Map<String, Value>, drawn: &[(String, egui::TextureHandle)], edits: &mut Vec<Edit>) {
+    let content = c["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut content_shown = |ui: &mut Ui| {
+        if c["direction"] == "row" {
+            Row::new().show(ui, |ui, _| edits.extend(components_shown(ui, content, values, drawn)));
+        } else {
+            Stack::new().show(ui, |ui, _| edits.extend(components_shown(ui, content, values, drawn)));
+        }
+    };
+    let Some(title) = c["title"].as_str().filter(|t| !t.is_empty()) else {
+        content_shown(ui);
+        return;
+    };
+    let collapsed = c["collapsed"].as_bool() == Some(true);
+    let mut open = !collapsed;
+    Section::new(title.to_owned()).id_salt(("scriptographer-group", name)).open(Bind::bound(&mut open)).show(ui, |ui, _| content_shown(ui));
+    if open == collapsed {
+        edits.push(Edit::Collapse(name.to_owned(), !open));
+    }
+}
+
+/// A canvas, `name`: what it drew, in `drawn`, as wide as the form and its `height` high, and
+/// what the pointer does in it.
+fn canvas(ui: &mut Ui, name: &str, c: &Value, tip: Option<String>, drawn: &[(String, egui::TextureHandle)], edits: &mut Vec<Edit>) {
+    let height = c["height"].as_f64().unwrap_or(100.0).clamp(1.0, 4096.0) as f32;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click_and_drag());
+    let (enabled, label) = (ui.is_enabled(), c["label"].as_str().unwrap_or(name).to_owned());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, enabled, &label));
+    if let Some((_, texture)) = drawn.iter().find(|(drawn, _)| drawn == name) {
+        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, uv, egui::Color32::WHITE);
+    }
+    let pixel_ratio = ui.ctx().pixels_per_point();
+    edits.push(Edit::Laid(name.to_owned(), f64::from(rect.width()), f64::from(rect.height()), f64::from(pixel_ratio)));
+    if let Some((event, point, modifiers, count)) = pointer(ui, &response, rect) {
+        edits.push(Edit::Pointer(name.to_owned(), event, point, modifiers, count));
+    }
+    if let Some(tip) = tip {
+        response.on_hover_text(tip);
+    }
+}
+
+/// Whether a canvas holds the pointer, when it was last pressed in it and how many clicks that
+/// counted, and when it was last let go of.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    held: bool,
+    pressed: f64,
+    count: u32,
+    released: f64,
+}
+
+/// What the pointer did in the canvas at `rect` in this pass: pressed in it, moved over it or while
+/// it holds it, or let go of it, at a point in its points. The body runs twice in some passes:
+/// both runs see the same.
+fn pointer(ui: &Ui, response: &egui::Response, rect: egui::Rect) -> Option<(MouseEvent, (f64, f64), Modifiers, u32)> {
+    let (pos, pressed, released, moved, mods, time) = ui.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            i.pointer.delta() != egui::Vec2::ZERO,
+            i.modifiers,
+            i.time,
+        )
+    });
+    let pos = pos?;
+    let id = response.id.with("held");
+    let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let event = if pressed && response.hovered() {
+        if held.pressed != time {
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            held.count = if time - held.pressed < delay { held.count + 1 } else { 1 };
+            (held.held, held.pressed) = (true, time);
+        }
+        MouseEvent::Down
+    } else if released && (held.held || held.released == time) {
+        (held.held, held.released) = (false, time);
+        MouseEvent::Up
+    } else if moved && (held.held || response.hovered()) {
+        MouseEvent::Move
+    } else {
+        return None;
+    };
+    ui.data_mut(|d| d.insert_temp(id, held));
+    let modifiers = Modifiers { shift: mods.shift, control: mods.ctrl, alt: mods.alt, meta: mods.mac_cmd };
+    let point = (f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y));
+    Some((event, point, modifiers, if event == MouseEvent::Down { held.count } else { 0 }))
+}
+
+/// `value` as a field shows it: none of it, when the values it stands for differ.
+fn shown<T>(mixed: bool, value: T) -> Mixed<T> {
+    if mixed { Mixed::Mixed } else { Mixed::Same(value) }
+}
+
+/// The field of a component of type `kind` showing `value`, or that the values it stands for differ
+/// (`mixed`). Returns the new value when it changed, and whether it goes on with a drag.
+fn field(ui: &mut Ui, label: &str, kind: &str, c: &Value, value: &Value, tip: Option<String>) -> Option<(Value, bool)> {
     let (min, max) = (c["min"].as_f64().or(c["range"][0].as_f64()), c["max"].as_f64().or(c["range"][1].as_f64()));
     let tip = tip.unwrap_or_default();
-    match kind {
+    let mixed = c["mixed"].as_bool() == Some(true);
+    let changed = match kind {
         "number" => {
             let decimals = c["fractionDigits"].as_u64().unwrap_or(3).min(12);
             let (lo, hi) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
@@ -358,9 +479,11 @@ fn field(ui: &mut Ui, label: &str, kind: &str, c: &Value, value: &Value, tip: Op
             // Lengths are points shown in their unit, as Scriptographer's `units` had them.
             let (unit, suffix) = units(c["units"].as_str().unwrap_or_default());
             let mut field = match unit {
-                Some(unit) => NumberField::length(label.to_owned(), Bind::given(Some(v)), LengthUnits::new(UnitKind::Points, unit, 72.0)),
-                None if suffix.is_empty() => NumberField::new(label.to_owned(), Bind::given(Some(v))).max_decimals(decimals as usize),
-                None => NumberField::new(label.to_owned(), Bind::given(Some(v))).unit(suffix).max_decimals(decimals as usize),
+                Some(unit) => {
+                    NumberField::length(label.to_owned(), Bind::given(shown(mixed, Some(v))), LengthUnits::new(UnitKind::Points, unit, 72.0))
+                }
+                None if suffix.is_empty() => NumberField::new(label.to_owned(), Bind::given(shown(mixed, Some(v)))).max_decimals(decimals as usize),
+                None => NumberField::new(label.to_owned(), Bind::given(shown(mixed, Some(v)))).unit(suffix).max_decimals(decimals as usize),
             }
             .range(lo..=hi)
             .step(c["increment"].as_f64().unwrap_or(1.0))
@@ -373,27 +496,36 @@ fn field(ui: &mut Ui, label: &str, kind: &str, c: &Value, value: &Value, tip: Op
         "slider" | "range" => {
             let (lo, hi) = (min.unwrap_or(0.0), max.unwrap_or(1.0).max(min.unwrap_or(0.0)));
             let v = value.as_f64().unwrap_or(0.0).clamp(lo, hi);
-            let out = SliderField::new(label.to_owned(), Bind::given(v), lo..=hi).layout(SliderFieldLayout::Inline).tooltip(tip).show(ui);
-            out.events.value().map(|v| json!(v))
+            let out =
+                SliderField::new(label.to_owned(), Bind::given(shown(mixed, v)), lo..=hi).layout(SliderFieldLayout::Inline).tooltip(tip).show(ui);
+            // A drag's values after its first go on with it, up to its release.
+            let continues = !out.events.began() && out.events.iter().all(|e| !matches!(e, EditEvent::Set { .. }));
+            return out.events.landed().map(|v| (json!(v), continues));
         }
         "boolean" | "checkbox" => {
             let on = value.as_bool().unwrap_or(false);
-            Checkbox::new(Bind::given(on)).label(label.trim_end_matches(':').to_owned()).tooltip(tip).show(ui).events.committed().map(|on| json!(on))
+            Checkbox::new(Bind::given(shown(mixed, on)))
+                .label(label.trim_end_matches(':').to_owned())
+                .tooltip(tip)
+                .show(ui)
+                .events
+                .committed()
+                .map(|on| json!(on))
         }
         "list" => {
             let options: Vec<Value> = c["options"].as_array().cloned().unwrap_or_default();
             let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(i, o)| Entry::new(i, text(o))).collect();
             let current = options.iter().position(|o| o == value).unwrap_or(0);
-            let out = Select::new(label.to_owned(), Bind::given(current), &entries).tooltip(tip).show(ui);
+            let out = Select::new(label.to_owned(), Bind::given(shown(mixed, current)), &entries).tooltip(tip).show(ui);
             out.events.committed().and_then(|i| options.get(*i).cloned())
         }
         "color" => {
             let [r, g, b] = parse_hex(value.as_str().unwrap_or("#000000")).map(|c| f32::from(c) / 255.0);
-            let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor::rgb(Srgba::rgb(r, g, b)))).show(ui);
+            let out = ColorPopover::new(label.to_owned(), Bind::given(shown(mixed, PickedColor::rgb(Srgba::rgb(r, g, b))))).show(ui);
             out.events.committed().map(|p| json!(hex(p.color)))
         }
         "string" => {
-            let mut field = TextField::new(label.to_owned(), Bind::given(text(value))).tooltip(tip);
+            let mut field = TextField::new(label.to_owned(), Bind::given(shown(mixed, text(value)))).tooltip(tip);
             if c["multiline"].as_bool() == Some(true) {
                 field = field.lines(c["rows"].as_u64().unwrap_or(4).clamp(1, 40) as usize);
             }
@@ -405,7 +537,51 @@ fn field(ui: &mut Ui, label: &str, kind: &str, c: &Value, value: &Value, tip: Op
         }
         // Fonts: not yet.
         _ => None,
+    };
+    changed.map(|value| (value, false))
+}
+
+/// The values of `components` and their groups' content, by name.
+pub(crate) fn values_of(components: &[Value]) -> Map<String, Value> {
+    let mut values = Map::new();
+    for c in components {
+        if kind(c) == "group" {
+            values.extend(values_of(c["content"].as_array().map(Vec::as_slice).unwrap_or_default()));
+        } else if let Some(name) = c["name"].as_str() {
+            values.insert(name.to_owned(), c["value"].clone());
+        }
     }
+    values
+}
+
+/// The component `name` among `components` and their groups' content.
+pub(crate) fn find<'a>(components: &'a [Value], name: &str) -> Option<&'a Value> {
+    components
+        .iter()
+        .find_map(|c| if c["name"] == name { Some(c) } else { find(c["content"].as_array().map(Vec::as_slice).unwrap_or_default(), name) })
+}
+
+/// Sets `key` of the component `name` among `components` to `value`, as the form shows it: a fold,
+/// or a value the user set, which is no longer mixed.
+pub(crate) fn set_shown(components: &mut [Value], name: &str, key: &str, value: Value) {
+    for c in components {
+        if c["name"] == name {
+            c[key] = value;
+            return;
+        }
+        if let Some(content) = c["content"].as_array_mut() {
+            set_shown(content, name, key, value.clone());
+        }
+    }
+}
+
+/// The title of the innermost titled group the component `name` is in, among `components`.
+pub(crate) fn section_of<'a>(components: &'a [Value], name: &str) -> Option<&'a str> {
+    components.iter().find_map(|c| {
+        let content = c["content"].as_array().map(Vec::as_slice)?;
+        let title = c["title"].as_str().filter(|t| !t.is_empty());
+        find(content, name).map(|_| section_of(content, name).or(title))?
+    })
 }
 
 /// Component `c`'s label, when it has one: rulers, texts and menu entries have none.
