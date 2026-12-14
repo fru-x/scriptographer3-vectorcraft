@@ -894,7 +894,8 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
     let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
     if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
-        appearance.set_fill(fill);
+        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint));
+        appearance.set_fill(kept);
     }
     if let Some(alpha) = alpha("fillColor")
         && let Some(fill) = appearance.fill_mut()
@@ -902,7 +903,8 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         fill.opacity = alpha;
     }
     if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
-        appearance.set_stroke(stroke);
+        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint));
+        appearance.set_stroke(kept);
     }
     if let Some(alpha) = alpha("strokeColor")
         && let Some(stroke) = appearance.stroke_mut()
@@ -959,6 +961,32 @@ pub(crate) fn changed_paint(now: Option<&Json>, before: Option<&Json>) -> Option
     let now = read(now)?;
     let json = |paint: &Paint| serde_json::to_value(paint).unwrap_or_default();
     (!read(before).is_some_and(|before| is_close(&json(&now), &json(&before)))).then_some(now)
+}
+
+/// `now` with what Paper.js can't show kept from `was`: a gradient's stop midpoints, swatch links,
+/// tints and process inks, and the gradient's own swatch link. Stops are kept only where the script
+/// left them at the same offset, and a gradient of another kind or with other stops is all new.
+pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
+    match (now, was) {
+        (Paint::Gradient(mut new), Some(Paint::Gradient(old))) => {
+            if new.gradient.kind != old.gradient.kind || new.gradient.stops.len() != old.gradient.stops.len() {
+                return Paint::Gradient(new);
+            }
+            let same = |a: f32, b: f32| (a - b).abs() <= 1e-3;
+            for (stop, was) in new.gradient.stops.iter_mut().zip(&old.gradient.stops) {
+                if !same(stop.offset, was.offset) {
+                    continue;
+                }
+                stop.midpoint = was.midpoint;
+                stop.swatch.clone_from(&was.swatch);
+                stop.tint = was.tint;
+                stop.plates = was.plates;
+            }
+            new.swatch.clone_from(&old.swatch);
+            Paint::Gradient(new)
+        }
+        (paint, _) => paint,
+    }
 }
 
 /// The subpaths of `path` over the paths of a compound path, `children`, as many to each as it

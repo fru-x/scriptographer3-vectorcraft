@@ -961,6 +961,27 @@ fn untouched_gradients_stay<E: Engine>() {
     assert_eq!(node(&s, a).appearance.fill_paint(), paint);
 }
 
+/// What Paper.js can't show of a gradient stays when a script changes one of its colours: the
+/// midpoint between stops, and a stop's and the gradient's links to swatches.
+fn changed_gradient_keeps_its_midpoints<E: Engine>() {
+    let (mut s, a, _) = document();
+    let mut paint = gradient(GradientKind::Linear, None);
+    if let Paint::Gradient(g) = &mut paint {
+        g.gradient.stops[0].midpoint = 0.3;
+        g.gradient.stops[1].swatch = Some("Spot".into());
+        g.gradient.stops[1].tint = 0.6;
+        g.swatch = Some("Ramp".into());
+    }
+    fill(&mut s, a, paint);
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.gradient.stops[0].color = new Color(0, 1, 0)");
+    let Paint::Gradient(got) = node(&s, a).appearance.fill_paint() else { panic!("a gradient") };
+    assert_eq!(got.gradient.stops[0].color, Color::rgb(0.0, 1.0, 0.0), "the script changed the colour");
+    assert_eq!(got.gradient.stops[0].midpoint, 0.3, "the midpoint Paper.js can't show stays");
+    assert_eq!(got.gradient.stops[1].swatch.as_deref(), Some("Spot"), "the stop keeps its swatch");
+    assert_eq!(got.gradient.stops[1].tint, 0.6, "the stop keeps its tint");
+    assert_eq!(got.swatch.as_deref(), Some("Ramp"), "the gradient keeps its swatch");
+}
+
 /// A gradient a script makes is placed where the script puts it, and moves with its object.
 fn writes_gradients<E: Engine>() {
     let (mut s, a, b) = document();
@@ -2152,6 +2173,11 @@ macro_rules! engine_tests {
             #[test]
             fn untouched_gradients_stay() {
                 super::untouched_gradients_stay::<$engine>();
+            }
+
+            #[test]
+            fn changed_gradient_keeps_its_midpoints() {
+                super::changed_gradient_keeps_its_midpoints::<$engine>();
             }
 
             #[test]
