@@ -281,21 +281,42 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
                 _ => vec![json],
             };
             let old: &[Arc<Node>] = existing.map_or(&[], |pattern| &pattern.art);
-            let art = pieces
+            let mut new_pieces = Vec::with_capacity(pieces.len());
+            for json in &pieces {
+                let mut node = new_node(json)?;
+                node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
+                new_pieces.push(node);
+            }
+            // The document's pieces Paper.js was shown, by where they stand: the rest it has no
+            // class for, so the script neither saw nor changed them:
+            let shown: Vec<usize> = old
                 .iter()
                 .enumerate()
-                .map(|(index, json)| {
-                    let mut node = new_node(json)?;
-                    node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
-                    // A piece the script didn't change goes back as it was, but only while the
-                    // pieces still line up with the document's one by one:
-                    let node = match old.get(index) {
-                        Some(kept) if old.len() == pieces.len() && same_art(kept, &node) => kept.as_ref(),
-                        _ => &node,
+                .filter_map(|(index, piece)| tree_json(piece).is_some().then_some(index))
+                .collect();
+            let art = if shown.len() == new_pieces.len() {
+                // The pieces still line up one by one, so a piece the script didn't change —
+                // hidden ones included — goes back as it was, and a changed one as Paper.js has it:
+                let mut art = Vec::with_capacity(old.len());
+                let mut new_at = 0;
+                for (index, kept) in old.iter().enumerate() {
+                    let node = match (shown.get(new_at), new_pieces.get(new_at)) {
+                        (Some(&shown_at), Some(new)) if shown_at == index => {
+                            new_at += 1;
+                            if same_art(kept, new) {
+                                kept.as_ref()
+                            } else {
+                                new
+                            }
+                        }
+                        _ => kept.as_ref(),
                     };
-                    node_json(node)
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
+                    art.push(node_json(node)?);
+                }
+                art
+            } else {
+                new_pieces.iter().map(node_json).collect::<Result<Vec<_>, Error>>()?
+            };
             let mut entry = written_tiling(call, definition, existing, origin)?;
             entry.insert("name".into(), json!(name));
             entry.insert("art".into(), json!(art));

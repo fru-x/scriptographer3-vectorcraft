@@ -9,7 +9,7 @@ use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
-use vectorcraft_doc::{AppearanceItem, FillLayer, LinkInfo, LiveShape, Node, NodeId, NodeKind};
+use vectorcraft_doc::{AppearanceItem, FillLayer, ImageBlob, ImageObject, LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
@@ -1079,6 +1079,51 @@ fn sizing_a_pattern_keeps_the_art_it_did_not_touch<E: Engine>() {
     let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
     assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)), "the size the script set");
     assert_eq!(fills(&s), [extra, top], "the art the script did not touch is the art it was");
+}
+
+/// Sizing a pattern writes its definition back whole, as Paper.js has the art: an image in the
+/// tile, which Paper.js never showed, stays as it was.
+fn sizing_a_pattern_keeps_the_image_it_did_not_touch<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    {
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let blob = ImageBlob::png(png);
+        let key = blob.content_key();
+        s.edit("Place a test image", |d, _| {
+            d.images.insert(key.clone(), blob);
+            Ok(())
+        })
+        .unwrap();
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let art = (*pattern.art[0]).clone();
+        let image = Node::new(
+            NodeId(9000),
+            NodeKind::Image(Box::new(ImageObject {
+                key,
+                width: 2,
+                height: 1,
+                xf: Affine::translate((5.0, 0.0)) * Affine::scale(5.0),
+                link: None,
+                placement: Default::default(),
+                pixels: None,
+            })),
+        );
+        s.execute("document.patch", &json!({ "patterns": [{ "name": "Tiles", "art": [art, image] }] })).unwrap();
+    }
+    let before = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(before.art.len(), 2, "the image is in the tile before the script runs");
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.pattern.size = [80, 40]");
+    let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)), "the size the script set");
+    assert_eq!(after.art.len(), 2, "the image the script did not touch is still in the tile");
+    let NodeKind::Image(im) = &after.art[1].kind else { panic!("the second piece is the image") };
+    assert_eq!((im.width, im.height), (2, 1), "the image it was");
+    assert_eq!(im.xf, Affine::translate((5.0, 0.0)) * Affine::scale(5.0), "where it was");
 }
 
 /// A pattern that changes in the document changes in the definition the script holds.
@@ -2268,6 +2313,11 @@ macro_rules! engine_tests {
             #[test]
             fn sizing_a_pattern_keeps_the_art_it_did_not_touch() {
                 super::sizing_a_pattern_keeps_the_art_it_did_not_touch::<$engine>();
+            }
+
+            #[test]
+            fn sizing_a_pattern_keeps_the_image_it_did_not_touch() {
+                super::sizing_a_pattern_keeps_the_image_it_did_not_touch::<$engine>();
             }
 
             #[test]
