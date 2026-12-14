@@ -21,7 +21,7 @@ use vectorcraft_doc::{
 
 use crate::Error;
 use crate::host::{color, path_json};
-use crate::writeback::{changed_paint, changed_path, is_same_affine, path_data};
+use crate::writeback::{changed_paint, changed_path, is_same_affine, kept_paint, path_data};
 
 /// The frames of the thread `id` is a frame of, in order.
 pub fn thread(doc: &Document, id: NodeId) -> Option<&[NodeId]> {
@@ -532,10 +532,10 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
             variations.as_object().map_or_else(BTreeMap::new, |axes| axes.iter().filter_map(|(tag, v)| Some((tag.clone(), finite(v)?))).collect());
     }
     if let Some(fill) = changed_paint(now.get("fillColor"), was.get("fillColor")) {
-        style.fill = fill;
+        style.fill = kept_paint(fill, Some(&style.fill));
     }
     if let Some(stroke) = changed_paint(now.get("strokeColor"), was.get("strokeColor")) {
-        style.stroke = stroke;
+        style.stroke = kept_paint(stroke, Some(&style.stroke));
     }
     if let Some(width) = changed("strokeWidth").and_then(finite) {
         style.stroke_width = width.max(0.0);
