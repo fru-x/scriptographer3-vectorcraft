@@ -560,7 +560,8 @@ fn items_wrap_text<E: Engine>() {
 /// one that fits the text still fits it while a script leaves it alone.
 fn text_gradients_are_in_its_own_space<E: Engine>() {
     let (mut s, _, point, _) = document();
-    let stops = vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))];
+    let mut stops = vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))];
+    stops[0].midpoint = 0.3;
     let fitted = Paint::Gradient(Box::new(GradientPaint {
         gradient: Gradient::new(GradientKind::Linear, stops),
         geom: None,
@@ -590,6 +591,7 @@ fn text_gradients_are_in_its_own_space<E: Engine>() {
     assert_eq!(t.xf.as_coeffs()[..4], [0.0, 1.0, -1.0, 0.0], "the text turned");
     let Paint::Gradient(g) = &t.runs[0].style.fill else { panic!("a gradient") };
     assert_eq!(g.geom.map(|g| (g.start, g.end)), Some((Point::new(0.0, 0.0), Point::new(50.0, 0.0))));
+    assert_eq!(g.gradient.stops[0].midpoint, 0.3, "the midpoint Paper.js can't show stays");
     assert_eq!(t.runs.last().unwrap().style.fill, fitted, "the rest still fits the text");
 }
 
