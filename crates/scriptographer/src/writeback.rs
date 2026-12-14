@@ -20,7 +20,7 @@ use vectorcraft_doc::{
 
 use crate::binding::{Patch, node, number};
 use crate::effects;
-use crate::host::{file_path, item_json, raster_centre};
+use crate::host::{file_path, item_json, raster_centre, tree_json};
 use crate::text;
 use crate::{Call, Error, Value, method, object};
 
@@ -252,8 +252,10 @@ fn create<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definition
 }
 
 /// The patch's `patterns` and `symbols` for `definitions`, all with their keys. Their art goes in
-/// whole, as Paper.js has it. Paper.js places a pattern's art by the colour's matrix alone, and
-/// VectorCraft from the tile's origin, so the art moves by the origin of the document's tile.
+/// as Paper.js has it, except a piece the script left as it was: it goes back as the document had
+/// it, so what Paper.js can't show stays. Paper.js places a pattern's art by the colour's matrix
+/// alone, and VectorCraft from the tile's origin, so the art moves by the origin of the document's
+/// tile.
 fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
     let (mut patterns, mut symbols) = (Vec::new(), Vec::new());
     for definition in definitions {
@@ -261,22 +263,37 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         let item = object(call, definition, "item")?;
         let json = export(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
-            symbols.push(json!({ "name": name, "art": node_json(&new_node(&json)?)? }));
+            let node = new_node(&json)?;
+            let art = doc
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == name)
+                .filter(|symbol| same_art(&symbol.art, &node))
+                .map_or(&node, |symbol| symbol.art.as_ref());
+            symbols.push(json!({ "name": name, "art": node_json(art)? }));
         } else if let Some(name) = key.strip_prefix("pattern/") {
             let existing = doc.pattern(name);
             let origin = existing.map_or(Point::ZERO, |pattern| pattern.tile.origin());
             let to_doc = Affine::translate(origin.to_vec2());
             // A group holds the art, as the document's patterns have it:
-            let art = match json.get(0).and_then(Json::as_str) {
+            let pieces = match json.get(0).and_then(Json::as_str) {
                 Some("Group") => json.get(1).and_then(|props| props.get("children")).and_then(Json::as_array).cloned().unwrap_or_default(),
                 _ => vec![json],
             };
-            let art = art
+            let old: &[Arc<Node>] = existing.map_or(&[], |pattern| &pattern.art);
+            let art = pieces
                 .iter()
-                .map(|json| {
+                .enumerate()
+                .map(|(index, json)| {
                     let mut node = new_node(json)?;
                     node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
-                    node_json(&node)
+                    // A piece the script didn't change goes back as it was, but only while the
+                    // pieces still line up with the document's one by one:
+                    let node = match old.get(index) {
+                        Some(kept) if old.len() == pieces.len() && same_art(kept, &node) => kept.as_ref(),
+                        _ => &node,
+                    };
+                    node_json(node)
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
             let mut entry = written_tiling(call, definition, existing, origin)?;
@@ -286,6 +303,16 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         }
     }
     Ok((patterns, symbols))
+}
+
+/// Is `new` the art `old` was, as Paper.js shows both? What Paper.js can't show in either — more
+/// fills and strokes, gradient midpoints, corner and smooth anchors — doesn't count, so an
+/// unchanged piece keeps the document's own.
+fn same_art(old: &Node, new: &Node) -> bool {
+    match (tree_json(old), tree_json(new)) {
+        (Some(old), Some(new)) => is_close(&old, &new),
+        _ => false,
+    }
 }
 
 /// A pattern's tiling as a patch gives it: its tile type, overlap, and the tile at `origin`, or

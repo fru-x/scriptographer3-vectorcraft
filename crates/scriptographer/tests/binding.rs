@@ -9,7 +9,7 @@ use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
-use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
+use vectorcraft_doc::{AppearanceItem, FillLayer, LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
@@ -1042,6 +1042,43 @@ fn writes_changed_patterns<E: Engine>() {
     assert_eq!(after.art[0].geometric_bounds(), before.art[0].geometric_bounds(), "the art stays where it was");
     assert_eq!(after.art[0].appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
     assert_eq!(node(&s, a).appearance.fill_paint(), Paint::Pattern { pattern: "Tiles".into(), xf: Affine::IDENTITY }, "its objects keep it");
+}
+
+/// Sizing a pattern writes its definition back whole, as Paper.js has the art: the extra fill
+/// under the art's own fill, which Paper.js never showed, stays as it was.
+fn sizing_a_pattern_keeps_the_art_it_did_not_touch<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let mut art = (*pattern.art[0]).clone();
+        let top = art.appearance.fill_paint();
+        let mut appearance = (*art.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        art.appearance = appearance.into();
+        s.execute("document.patch", &json!({ "patterns": [{ "name": "Tiles", "art": [art] }] })).unwrap();
+        top
+    };
+    let fills = |s: &Session| {
+        s.active()
+            .unwrap()
+            .doc
+            .pattern("Tiles")
+            .unwrap()
+            .art[0]
+            .appearance
+            .items
+            .iter()
+            .filter_map(|i| if let AppearanceItem::Fill(f) = i { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&s), [extra.clone(), top.clone()], "the extra fill is there before the script runs");
+    let before = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.pattern.size = [80, 40]");
+    let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)), "the size the script set");
+    assert_eq!(fills(&s), [extra, top], "the art the script did not touch is the art it was");
 }
 
 /// A pattern that changes in the document changes in the definition the script holds.
@@ -2226,6 +2263,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_changed_patterns() {
                 super::writes_changed_patterns::<$engine>();
+            }
+
+            #[test]
+            fn sizing_a_pattern_keeps_the_art_it_did_not_touch() {
+                super::sizing_a_pattern_keeps_the_art_it_did_not_touch::<$engine>();
             }
 
             #[test]
