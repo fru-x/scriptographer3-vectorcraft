@@ -961,9 +961,10 @@ pub(crate) fn changed_paint(now: Option<&Json>, before: Option<&Json>) -> Option
     (!read(before).is_some_and(|before| is_close(&json(&now), &json(&before)))).then_some(now)
 }
 
-/// `now` with what Paper.js can't show kept from `was`: a gradient's stop midpoints, swatch links,
-/// tints and process inks, and the gradient's own swatch link. Stops are kept only where the script
-/// left them at the same offset, and a gradient of another kind or with other stops is all new.
+/// `now` with what Paper.js can't show kept from `was`: a gradient's stop midpoints, and the swatch
+/// links, tints and process inks of stops whose colour and opacity didn't change. The gradient's own
+/// swatch link stays only while the stops stay as they are. Stops are kept only where the script left
+/// them at the same offset, and a gradient of another kind or with other stops is all new.
 pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
     match (now, was) {
         (Paint::Gradient(mut new), Some(Paint::Gradient(old))) => {
@@ -971,16 +972,28 @@ pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
                 return Paint::Gradient(new);
             }
             let same = |a: f32, b: f32| (a - b).abs() <= 1e-3;
+            let same_color =
+                |a: &Color, b: &Color| is_close(&serde_json::to_value(a).unwrap_or_default(), &serde_json::to_value(b).unwrap_or_default());
+            let mut stops_changed = false;
             for (stop, was) in new.gradient.stops.iter_mut().zip(&old.gradient.stops) {
                 if !same(stop.offset, was.offset) {
+                    stops_changed = true;
                     continue;
                 }
                 stop.midpoint = was.midpoint;
-                stop.swatch.clone_from(&was.swatch);
-                stop.tint = was.tint;
-                stop.plates = was.plates;
+                if same_color(&stop.color, &was.color) && same(stop.opacity, was.opacity) {
+                    stop.swatch.clone_from(&was.swatch);
+                    stop.tint = was.tint;
+                    stop.plates = was.plates;
+                } else {
+                    stops_changed = true;
+                }
             }
-            new.swatch.clone_from(&old.swatch);
+            if stops_changed {
+                new.swatch = None;
+            } else {
+                new.swatch.clone_from(&old.swatch);
+            }
             Paint::Gradient(new)
         }
         (paint, _) => paint,
