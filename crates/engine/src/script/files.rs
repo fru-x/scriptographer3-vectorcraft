@@ -1086,9 +1086,13 @@ fn write_store(store: &Path, grants: Vec<serde_json::Value>) -> std::io::Result<
 }
 
 /// Writes `bytes` to a file beside `real`, which then replaces it whole, so a write that fails
-/// partway leaves the file as it was ([`vectorcraft_format::write_atomic`]).
+/// partway leaves the file as it was ([`vectorcraft_format::write_atomic`]). A read-only file is
+/// refused, as writing into it would be: replacing it whole would not fail.
 #[cfg(not(target_arch = "wasm32"))]
 fn replace_file(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::metadata(real).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     vectorcraft_format::write_atomic(real, bytes)
 }
 
@@ -1918,10 +1922,6 @@ fn copy(host: &Host, a: &[Data]) -> Result<Data, HostError> {
     if std::fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
         return Ok(error(NOT_REGULAR));
     }
-    // A file copied onto itself, by its own name or by another link to it, is already its copy once
-    // its open objects are written, and copying could empty it.
-    let one = |t: &std::fs::Metadata| std::fs::metadata(&source).is_ok_and(|s| same_file((&source, &s), (&target, t)));
-    let itself = real_of(&target).is_some_and(|t| t == source) || std::fs::metadata(&target).is_ok_and(|t| one(&t));
     // The source's open objects write what they hold first, in the order they were opened, so the
     // copy has it.
     let mut ids: Vec<u32> = disk.open.iter().filter(|(_, o)| o.target.as_deref() == Some(source.as_path())).map(|(id, _)| *id).collect();
@@ -1929,6 +1929,11 @@ fn copy(host: &Host, a: &[Data]) -> Result<Data, HostError> {
     if let Err(m) = ids.iter().try_for_each(|id| disk.flush(*id)) {
         return Ok(error(m));
     }
+    // A file copied onto itself, by its own name or by another link to it, is already its copy, and
+    // copying could empty it. Asked after the writes above, which replace the source whole and so
+    // part it from its other links.
+    let one = |t: &std::fs::Metadata| std::fs::metadata(&source).is_ok_and(|s| same_file((&source, &s), (&target, t)));
+    let itself = real_of(&target).is_some_and(|t| t == source) || std::fs::metadata(&target).is_ok_and(|t| one(&t));
     #[cfg(test)]
     if let Some(hook) = BEFORE_COPY_READ.with(|h| h.borrow_mut().take()) {
         hook(Path::new(&from), &source);
