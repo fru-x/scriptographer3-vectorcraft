@@ -895,7 +895,8 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
     let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
     if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
-        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint));
+        let fitted = exported_geom(before.get("fillColor"));
+        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), fitted.as_ref());
         appearance.set_fill(kept);
     }
     if let Some(alpha) = alpha("fillColor")
@@ -904,7 +905,8 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         fill.opacity = alpha;
     }
     if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
-        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint));
+        let fitted = exported_geom(before.get("strokeColor"));
+        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint), fitted.as_ref());
         appearance.set_stroke(kept);
     }
     if let Some(alpha) = alpha("strokeColor")
@@ -973,9 +975,12 @@ pub(crate) fn changed_paint(now: Option<&Json>, before: Option<&Json>) -> Option
 
 /// `now` with what Paper.js can't show kept from `was`: a gradient's stop midpoints, and the swatch
 /// links, tints and process inks of stops whose colour and opacity didn't change. The gradient's own
-/// swatch link stays only while the stops stay as they are. Stops are kept only where the script left
-/// them at the same offset, and a gradient of another kind or with other stops is all new.
-pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
+/// swatch link stays only while the stops stay as they are, and a gradient that fitted its object
+/// still fits it. Stops are kept only where the script left them at the same offset, and a gradient
+/// of another kind or with other stops is all new; `fitted` is the geometry the host exported for
+/// `was` (see [`exported_geom`]), which a gradient that fit its object keeps while the script leaves
+/// origin, destination and focal there.
+pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>, fitted: Option<&GradientGeom>) -> Paint {
     match (now, was) {
         (Paint::Gradient(mut new), Some(Paint::Gradient(old))) => {
             if new.gradient.kind != old.gradient.kind || new.gradient.stops.len() != old.gradient.stops.len() {
@@ -1004,9 +1009,43 @@ pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
             } else {
                 new.swatch.clone_from(&old.swatch);
             }
+            // A gradient that fitted its object still fits it when the script left it where the
+            // export put it (origin, destination, focal and aspect unchanged):
+            if old.geom.is_none()
+                && let Some(geom) = &new.geom
+                && let Some(exported) = fitted
+                && same_geom(geom, exported)
+            {
+                new.geom = None;
+                new.angle = old.angle;
+            }
             Paint::Gradient(new)
         }
         (paint, _) => paint,
+    }
+}
+
+/// Whether two gradient geometries place the gradient at the same place, within the precision of
+/// Paper.js's JSON (as [`is_close`] has it).
+fn same_geom(a: &GradientGeom, b: &GradientGeom) -> bool {
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-4 * x.abs().max(1.0);
+    let point = |p: Point, q: Point| close(p.x, q.x) && close(p.y, q.y);
+    point(a.start, b.start)
+        && point(a.end, b.end)
+        && close(a.aspect, b.aspect)
+        && match (a.focal, b.focal) {
+            (None, None) => true,
+            (Some(p), Some(q)) => point(p, q),
+            _ => false,
+        }
+}
+
+/// The geometry a Paper.js colour JSON places a gradient at, if it is a gradient with one: what
+/// [`crate::host::color`] exported for the gradient the script read, before the script moved it.
+pub(crate) fn exported_geom(json: Option<&Json>) -> Option<GradientGeom> {
+    match paint(json?)? {
+        Paint::Gradient(g) => g.geom,
+        _ => None,
     }
 }
 
