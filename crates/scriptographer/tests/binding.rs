@@ -1126,6 +1126,49 @@ fn sizing_a_pattern_keeps_the_image_it_did_not_touch<E: Engine>() {
     assert_eq!(im.xf, Affine::translate((5.0, 0.0)) * Affine::scale(5.0), "where it was");
 }
 
+/// A symbol whose art is an image — a piece Paper.js has no class for, served to it as an
+/// empty group — keeps the image when a script touches the definition without touching the
+/// art: setting the opacity of the item Paper.js holds for it.
+fn touching_a_symbol_keeps_the_image_its_art_is<E: Engine>() {
+    let (mut s, a, _) = document();
+    symbols(&mut s, a);
+    {
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let blob = ImageBlob::png(png);
+        let key = blob.content_key();
+        s.edit("Place a test image", |d, _| {
+            d.images.insert(key.clone(), blob);
+            Ok(())
+        })
+        .unwrap();
+        let image = Node::new(
+            NodeId(9000),
+            NodeKind::Image(Box::new(ImageObject {
+                key,
+                width: 2,
+                height: 1,
+                xf: Affine::translate((5.0, 0.0)) * Affine::scale(5.0),
+                link: None,
+                placement: Default::default(),
+                pixels: None,
+            })),
+        );
+        s.execute("document.patch", &json!({ "symbols": [{ "name": "Box", "art": image }] })).unwrap();
+    }
+    let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    assert!(matches!(&before.kind, NodeKind::Image(_)), "the image is the symbol's art before the script runs");
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.opacity = 0.5");
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Image(im) = &after.kind else { panic!("the art is still the image") };
+    assert_eq!((im.width, im.height), (2, 1), "the image it was");
+    assert_eq!(im.xf, Affine::translate((5.0, 0.0)) * Affine::scale(5.0), "where it was");
+    assert_eq!(after.opacity, 0.5, "the opacity the script set");
+}
+
 /// A pattern that changes in the document changes in the definition the script holds.
 fn changed_patterns_reload<E: Engine>() {
     let (mut s, a, b) = document();
@@ -2318,6 +2361,11 @@ macro_rules! engine_tests {
             #[test]
             fn sizing_a_pattern_keeps_the_image_it_did_not_touch() {
                 super::sizing_a_pattern_keeps_the_image_it_did_not_touch::<$engine>();
+            }
+
+            #[test]
+            fn touching_a_symbol_keeps_the_image_its_art_is() {
+                super::touching_a_symbol_keeps_the_image_its_art_is::<$engine>();
             }
 
             #[test]

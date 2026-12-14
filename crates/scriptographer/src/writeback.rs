@@ -253,9 +253,10 @@ fn create<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definition
 
 /// The patch's `patterns` and `symbols` for `definitions`, all with their keys. Their art goes in
 /// as Paper.js has it, except a piece the script left as it was: it goes back as the document had
-/// it, so what Paper.js can't show stays. Paper.js places a pattern's art by the colour's matrix
-/// alone, and VectorCraft from the tile's origin, so the art moves by the origin of the document's
-/// tile.
+/// it, so what Paper.js can't show stays — a symbol whose art itself is such a piece too, with
+/// the root attributes the script set on the group Paper.js holds for it. Paper.js places a
+/// pattern's art by the colour's matrix alone, and VectorCraft from the tile's origin, so the art
+/// moves by the origin of the document's tile.
 fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
     let (mut patterns, mut symbols) = (Vec::new(), Vec::new());
     for definition in definitions {
@@ -264,13 +265,13 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         let json = export(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
             let node = new_node(&json)?;
-            let art = doc
-                .symbols
-                .iter()
-                .find(|symbol| symbol.name == name)
-                .filter(|symbol| same_art(&symbol.art, &node))
-                .map_or(&node, |symbol| symbol.art.as_ref());
-            symbols.push(json!({ "name": name, "art": node_json(art)? }));
+            let existing = doc.symbols.iter().find(|symbol| symbol.name == name);
+            let kept = match existing {
+                Some(symbol) if same_art(&symbol.art, &node) => Some((*symbol.art).clone()),
+                Some(symbol) if tree_json(&symbol.art).is_none() => kept_root_art(&symbol.art, &node),
+                _ => None,
+            };
+            symbols.push(json!({ "name": name, "art": node_json(kept.as_ref().unwrap_or(&node))? }));
         } else if let Some(name) = key.strip_prefix("pattern/") {
             let existing = doc.pattern(name);
             let origin = existing.map_or(Point::ZERO, |pattern| pattern.tile.origin());
@@ -334,6 +335,34 @@ fn same_art(old: &Node, new: &Node) -> bool {
         (Some(old), Some(new)) => is_close(&old, &new),
         _ => false,
     }
+}
+
+/// The root art `old`, which Paper.js has no class for (an image, a blend, a mesh), under the
+/// root attributes `new` carries beyond the empty group Paper.js holds for it: a script that
+/// touched the definition but left that group empty left the art as it was, those attributes
+/// apart. A group with children is art the script put there instead, and goes back as it is.
+fn kept_root_art(old: &Node, new: &Node) -> Option<Node> {
+    let NodeKind::Group { children, .. } = &new.kind else { return None };
+    if !children.is_empty() {
+        return None;
+    }
+    let mut kept = old.clone();
+    if let Some(name) = &new.name {
+        kept.name = Some(name.clone());
+    }
+    if new.opacity != 1.0 {
+        kept.opacity = new.opacity;
+    }
+    if new.blend != BlendMode::Normal {
+        kept.blend = new.blend;
+    }
+    if !new.visible {
+        kept.visible = false;
+    }
+    if new.locked {
+        kept.locked = true;
+    }
+    Some(kept)
 }
 
 /// A pattern's tiling as a patch gives it: its tile type, overlap, and the tile at `origin`, or
