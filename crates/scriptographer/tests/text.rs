@@ -4,7 +4,7 @@
 //! and PathText, laid out by VectorCraft's text layout, and what a script changes in them goes
 //! back to the document.
 
-use craft_geom::Point;
+use craft_geom::{Affine, Point};
 use serde_json::{Value, json};
 use vectorcraft_color::{Color, Gradient, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TabAlign, TextObject};
@@ -360,6 +360,26 @@ fn ranges_style_runs<E: Engine>() {
     assert_eq!(runs[0].style.fill, vectorcraft_color::Paint::solid(vectorcraft_color::Color::rgb(1.0, 0.0, 0.0)), "the range's colour");
 }
 
+/// A new pattern a script uses only as a run's fill in linked text becomes the document's pattern,
+/// and the run paints with it: Paper.js's hosting finds new definitions through the items' own
+/// styles, and a linked text item's own style holds no fill, its runs do.
+fn a_new_pattern_in_linked_text_reaches_the_document<E: Engine>() {
+    let (mut s, _, _, area) = document();
+    threaded(&mut s, area);
+    run::<E>(
+        &mut s,
+        &format!(
+            "project.getItemByKey({}).getRange(0, 5).fillColor = {{ pattern: new PatternDefinition(Path.rectangle({{ point: [0, 0], size: [5, 5], insert: false }})) }}",
+            area.0
+        ),
+    );
+    let doc = &s.active().unwrap().doc;
+    let pattern = doc.pattern("New Pattern").expect("the pattern only the text uses is the document's");
+    assert_eq!(pattern.art[0].geometric_bounds().unwrap(), craft_geom::Rect::new(0.0, 0.0, 5.0, 5.0));
+    assert!(doc.swatch_name_taken("New Pattern"), "it gets a swatch");
+    assert_eq!(text(&s, area).runs[0].style.fill, Paint::Pattern { pattern: "New Pattern".into(), xf: Affine::IDENTITY }, "the run paints with it");
+}
+
 /// `paintOrder: 'stroke'` on text is the stroke under its characters: the object's own, below the
 /// Characters row, when its characters share it.
 fn a_stroke_painted_first_goes_under_the_characters<E: Engine>() {
@@ -673,6 +693,11 @@ macro_rules! engine_tests {
             #[test]
             fn ranges_style_runs() {
                 super::ranges_style_runs::<$engine>();
+            }
+
+            #[test]
+            fn a_new_pattern_in_linked_text_reaches_the_document() {
+                super::a_new_pattern_in_linked_text_reaches_the_document::<$engine>();
             }
 
             #[test]
