@@ -8051,11 +8051,12 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scriptographer-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lehni/scriptographer-core?rev=822765ee2dcfccc3851148053486ed7e27b18bf0#822765ee2dcfccc3851148053486ed7e27b18bf0"
+source = "git+https://github.com/lehni/scriptographer-core?rev=a47ee612e5624025492c1e21e2f189128dc8adaa#a47ee612e5624025492c1e21e2f189128dc8adaa"
 dependencies = [
  "boa_engine",
  "brotli 8.0.4",
  "flate2",
+ "fontique 0.13.0",
  "getrandom 0.3.4",
  "image",
  "js-sys",
