@@ -962,24 +962,42 @@ fn untouched_gradients_stay<E: Engine>() {
 }
 
 /// What Paper.js can't show of a gradient stays when a script changes one of its colours: the
-/// midpoint between stops, and a stop's and the gradient's links to swatches.
+/// midpoint between stops, and the swatch link of a stop it didn't change. A recoloured stop loses
+/// its link, tint and plates, and a gradient whose stops changed loses its own swatch; one whose
+/// stops stay keeps it.
 fn changed_gradient_keeps_its_midpoints<E: Engine>() {
-    let (mut s, a, _) = document();
+    let (mut s, a, b) = document();
     let mut paint = gradient(GradientKind::Linear, None);
     if let Paint::Gradient(g) = &mut paint {
         g.gradient.stops[0].midpoint = 0.3;
+        g.gradient.stops[0].swatch = Some("Base".into());
+        g.gradient.stops[0].tint = 0.8;
+        g.gradient.stops[0].plates = Some([0.1, 0.2, 0.3, 0.4]);
         g.gradient.stops[1].swatch = Some("Spot".into());
         g.gradient.stops[1].tint = 0.6;
         g.swatch = Some("Ramp".into());
     }
-    fill(&mut s, a, paint);
-    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.gradient.stops[0].color = new Color(0, 1, 0)");
+    fill(&mut s, a, paint.clone());
+    fill(&mut s, b, paint);
+    run::<E>(
+        &mut s,
+        "project.activeLayer.firstChild.fillColor.gradient.stops[0].color = new Color(0, 1, 0)\n\
+         project.activeLayer.lastChild.fillColor.origin = [30, 20]",
+    );
     let Paint::Gradient(got) = node(&s, a).appearance.fill_paint() else { panic!("a gradient") };
     assert_eq!(got.gradient.stops[0].color, Color::rgb(0.0, 1.0, 0.0), "the script changed the colour");
     assert_eq!(got.gradient.stops[0].midpoint, 0.3, "the midpoint Paper.js can't show stays");
-    assert_eq!(got.gradient.stops[1].swatch.as_deref(), Some("Spot"), "the stop keeps its swatch");
-    assert_eq!(got.gradient.stops[1].tint, 0.6, "the stop keeps its tint");
-    assert_eq!(got.swatch.as_deref(), Some("Ramp"), "the gradient keeps its swatch");
+    assert_eq!(got.gradient.stops[0].swatch, None, "the recoloured stop loses its swatch");
+    assert_eq!(got.gradient.stops[0].tint, 1.0, "and its tint");
+    assert_eq!(got.gradient.stops[0].plates, None, "and its process inks");
+    assert_eq!(got.gradient.stops[1].swatch.as_deref(), Some("Spot"), "the unchanged stop keeps its swatch");
+    assert_eq!(got.gradient.stops[1].tint, 0.6, "and its tint");
+    assert_eq!(got.swatch, None, "a gradient whose stops changed loses its swatch");
+    let Paint::Gradient(got) = node(&s, b).appearance.fill_paint() else { panic!("a gradient") };
+    assert_eq!(got.gradient.stops[0].swatch.as_deref(), Some("Base"), "a stop left alone keeps its swatch");
+    assert_eq!(got.gradient.stops[0].tint, 0.8, "and its tint");
+    assert_eq!(got.gradient.stops[0].plates, Some([0.1, 0.2, 0.3, 0.4]), "and its process inks");
+    assert_eq!(got.swatch.as_deref(), Some("Ramp"), "a gradient whose stops didn't change keeps its swatch");
 }
 
 /// A gradient a script makes is placed where the script puts it, and moves with its object.
