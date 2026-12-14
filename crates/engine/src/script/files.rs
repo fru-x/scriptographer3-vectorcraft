@@ -855,7 +855,7 @@ impl Disk {
         let fails = FLUSH_WRITE_FAILS.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let fails = false;
-        let written = !fails && vectorcraft_format::write_atomic(&real, &file.bytes).is_ok();
+        let written = !fails && replace_file(&real, &file.bytes).is_ok();
         if written {
             file.dirty = false;
             self.wrote(&real);
@@ -1083,6 +1083,19 @@ fn write_store(store: &Path, grants: Vec<serde_json::Value>) -> std::io::Result<
     written.and_then(|()| std::fs::rename(&part, store)).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })
+}
+
+/// Writes `bytes` to a file beside `real`, which then replaces it whole, so a write that fails
+/// partway leaves the file as it was ([`vectorcraft_format::write_atomic`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_file(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    vectorcraft_format::write_atomic(real, bytes)
+}
+
+/// The browser has no files to write.
+#[cfg(target_arch = "wasm32")]
+fn replace_file(_: &Path, _: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file system"))
 }
 
 /// How many times [`lock_store`] tries to take the grants file's lock, [`LOCK_PAUSE`] apart, before
@@ -1947,7 +1960,7 @@ fn copy(host: &Host, a: &[Data]) -> Result<Data, HostError> {
     } else {
         // The copy goes to a file beside the target and replaces it whole, so a write that fails
         // partway leaves the file as it was.
-        if !fails && vectorcraft_format::write_atomic(&target, &copied).is_ok() {
+        if !fails && replace_file(&target, &copied).is_ok() {
             // The file is named once its bytes are written, even if its permissions cannot be set
             // after; a failed write left it as it was and names nothing.
             disk.wrote(&target);
