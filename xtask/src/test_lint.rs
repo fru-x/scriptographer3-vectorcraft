@@ -2401,13 +2401,16 @@ pub fn asserting_helpers(files: &[(String, String)]) -> HashMap<String, HashSet<
     let mut by_file: Vec<(&str, Vec<Def>, HashSet<String>)> = vec![];
     for (path, src) in files {
         let m = mask(src);
-        let regions = test_regions(path, &m, &tests_in(&m));
+        let tests = tests_in(&m);
+        let regions = test_regions(path, &m, &tests);
         let depths = brace_depths(&m);
         let mut nested = HashSet::new();
+        // Tests are not called, so they neither are helpers nor keep one of their name from being one
+        // (a test per engine calling `super::name::<E>()`).
         let own: Vec<Def> = words(&m, b"fn", 0, m.len())
             .into_iter()
             .chain(words(&m, b"macro_rules", 0, m.len()))
-            .filter(|&at| in_regions(&regions, at))
+            .filter(|&at| in_regions(&regions, at) && !tests.iter().any(|t| t.fn_at == at))
             .filter_map(|at| {
                 let def = definition(&m, at)?;
                 if depths[at] != 0 {
@@ -2787,16 +2790,18 @@ fn test_hits(file: &File, t: &TestFn, ctx: &Ctx) -> Vec<Hit> {
     let messages: Vec<(usize, usize)> = asserts.iter().flat_map(|a| a.args.iter().skip(guard_arg_count(&a.name)).copied()).collect();
     let quiet = |at: usize| !messages.iter().any(|&(from, to)| from <= at && at < to);
     // A bare call of a helper's name reaches a local binding of that name where one is in scope; a
-    // name that says it checks (`check_…`) counts either way.
+    // name that says it checks (`check_…`) counts either way. A call of the test's own name through
+    // a path (`super::name::<E>()`) reaches a helper of that name, not the test.
     let delegates = calls_at(m, t.open, t.close).iter().any(|(at, n, method)| {
-        n != &t.name
+        let path = m[..*at].trim_ascii_end().ends_with(b"::");
+        (n != &t.name || path)
             && quiet(*at)
             && !(n.ends_with('!') && is_assert_macro(n))
             && is_helper_call(n, *method, helpers)
             && (*method
                 || n.ends_with('!')
                 || is_helper_call(n, false, &HashSet::new())
-                || m[..*at].trim_ascii_end().ends_with(b"::")
+                || path
                 || !shadows_helper(m, t.fn_at, t.open, t.close, n.as_bytes(), *at))
     }) || passes_helper(m, t, helpers, &quiet);
     let checks = checks_itself(m, t.open, t.close);
@@ -16014,6 +16019,15 @@ mod tests {
             let src = format!("#[test]\nfn t() {{\n    let _ = {expression};\n}}\n");
             assert_eq!(hits_in("crates/x/tests/it.rs", &src, &ctx), [(2, "no-assertion")], "{expression}");
         }
+    }
+
+    #[test]
+    fn a_test_calling_a_helper_of_its_own_name_through_a_path_delegates() {
+        let src = "fn same<T>() {\n    assert_eq!(f::<T>(), 1);\n}\nmod v8 {\n    #[test]\n    fn same() {\n        super::same::<u8>();\n    }\n}\n";
+        let ctx = Ctx { helpers: asserting_helpers(&[("crates/x/tests/it.rs".to_owned(), src.to_owned())]), ..Ctx::default() };
+        assert_eq!(hits_in("crates/x/tests/it.rs", src, &ctx), []);
+        let recursive = "#[test]\nfn same() {\n    same();\n}\n";
+        assert_eq!(hits_in("crates/x/tests/it.rs", recursive, &ctx), [(2, "no-assertion")], "a bare call of its own name is the test itself");
     }
 
     #[test]
