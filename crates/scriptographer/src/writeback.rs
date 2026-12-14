@@ -20,7 +20,7 @@ use vectorcraft_doc::{
 
 use crate::binding::{Patch, node, number};
 use crate::effects;
-use crate::host::{file_path, item_json, raster_centre};
+use crate::host::{file_path, item_json, raster_centre, tree_json};
 use crate::text;
 use crate::{Call, Error, Value, method, object};
 
@@ -252,8 +252,10 @@ fn create<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definition
 }
 
 /// The patch's `patterns` and `symbols` for `definitions`, all with their keys. Their art goes in
-/// whole, as Paper.js has it. Paper.js places a pattern's art by the colour's matrix alone, and
-/// VectorCraft from the tile's origin, so the art moves by the origin of the document's tile.
+/// as Paper.js has it, except a piece the script left as it was: it goes back as the document had
+/// it, so what Paper.js can't show stays. Paper.js places a pattern's art by the colour's matrix
+/// alone, and VectorCraft from the tile's origin, so the art moves by the origin of the document's
+/// tile.
 fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<(Vec<Json>, Vec<Json>), Error> {
     let (mut patterns, mut symbols) = (Vec::new(), Vec::new());
     for definition in definitions {
@@ -261,24 +263,41 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         let item = object(call, definition, "item")?;
         let json = export(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
-            symbols.push(json!({ "name": name, "art": node_json(&new_node(&json)?)? }));
+            let node = new_node(&json)?;
+            let art = match doc.symbols.iter().find(|symbol| symbol.name == name) {
+                Some(symbol) => kept_art(&symbol.art, &node),
+                None => node,
+            };
+            symbols.push(json!({ "name": name, "art": node_json(&art)? }));
         } else if let Some(name) = key.strip_prefix("pattern/") {
             let existing = doc.pattern(name);
             let origin = existing.map_or(Point::ZERO, |pattern| pattern.tile.origin());
             let to_doc = Affine::translate(origin.to_vec2());
             // A group holds the art, as the document's patterns have it:
-            let art = match json.get(0).and_then(Json::as_str) {
+            let pieces = match json.get(0).and_then(Json::as_str) {
                 Some("Group") => json.get(1).and_then(|props| props.get("children")).and_then(Json::as_array).cloned().unwrap_or_default(),
                 _ => vec![json],
             };
-            let art = art
-                .iter()
-                .map(|json| {
-                    let mut node = new_node(json)?;
-                    node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
-                    node_json(&node)
+            let old: &[Arc<Node>] = existing.map_or(&[], |pattern| &pattern.art);
+            let mut new_pieces = Vec::with_capacity(pieces.len());
+            for json in &pieces {
+                let mut node = new_node(json)?;
+                node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
+                new_pieces.push(node);
+            }
+            // The tile's pieces as one group, as a symbol's art is one node, so both go through
+            // the same keeping of what the script left as it was:
+            let old_group = Node::group(NodeId(0), old.to_vec());
+            let new_group = Node::group(NodeId(0), new_pieces.into_iter().map(Arc::new).collect());
+            let kept = kept_art(&old_group, &new_group);
+            let pieces = [&kept, &new_group]
+                .into_iter()
+                .find_map(|group| match &group.kind {
+                    NodeKind::Group { children, .. } => Some(children.as_slice()),
+                    _ => None,
                 })
-                .collect::<Result<Vec<_>, Error>>()?;
+                .unwrap_or(&[]);
+            let art = pieces.iter().map(|piece| node_json(piece)).collect::<Result<Vec<_>, Error>>()?;
             let mut entry = written_tiling(call, definition, existing, origin)?;
             entry.insert("name".into(), json!(name));
             entry.insert("art".into(), json!(art));
@@ -286,6 +305,53 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         }
     }
     Ok((patterns, symbols))
+}
+
+/// Is `new` the art `old` was, as Paper.js shows both? What Paper.js can't show in either — more
+/// fills and strokes, gradient midpoints, corner and smooth anchors — doesn't count, so an
+/// unchanged piece keeps the document's own.
+fn same_art(old: &Node, new: &Node) -> bool {
+    match (tree_json(old), tree_json(new)) {
+        (Some(old), Some(new)) => is_close(&old, &new),
+        _ => false,
+    }
+}
+
+/// `new`, as Paper.js has the art, with what it left as it was put back as the document had it:
+/// the art itself when it is the same, and inside a group whose shown children still line up
+/// one by one, each child by the same rule — the children Paper.js has no class for among them,
+/// which the script neither saw nor changed. Anything else is the new art as it is.
+fn kept_art(old: &Node, new: &Node) -> Node {
+    if same_art(old, new) {
+        return old.clone();
+    }
+    let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &new.kind) else {
+        return new.clone();
+    };
+    let shown: Vec<usize> = old_children
+        .iter()
+        .enumerate()
+        .filter_map(|(index, child)| tree_json(child).is_some().then_some(index))
+        .collect();
+    if shown.len() != new_children.len() {
+        return new.clone();
+    }
+    let mut children = Vec::with_capacity(old_children.len());
+    let mut new_at = 0;
+    for (index, child) in old_children.iter().enumerate() {
+        match (shown.get(new_at), new_children.get(new_at)) {
+            (Some(&shown_at), Some(new_child)) if shown_at == index => {
+                children.push(Arc::new(kept_art(child, new_child)));
+                new_at += 1;
+            }
+            _ => children.push(child.clone()),
+        }
+    }
+    let mut kept = new.clone();
+    if let NodeKind::Group { children: kept_children, .. } = &mut kept.kind {
+        *kept_children = children;
+    }
+    kept
 }
 
 /// A pattern's tiling as a patch gives it: its tile type, overlap, and the tile at `origin`, or

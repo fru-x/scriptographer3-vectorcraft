@@ -9,7 +9,7 @@ use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
-use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
+use vectorcraft_doc::{AppearanceItem, FillLayer, ImageBlob, ImageObject, LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
@@ -1116,6 +1116,88 @@ fn writes_changed_patterns<E: Engine>() {
     assert_eq!(node(&s, a).appearance.fill_paint(), Paint::Pattern { pattern: "Tiles".into(), xf: Affine::IDENTITY }, "its objects keep it");
 }
 
+/// Sizing a pattern writes its definition back whole, as Paper.js has the art: the extra fill
+/// under the art's own fill, which Paper.js never showed, stays as it was.
+fn sizing_a_pattern_keeps_the_art_it_did_not_touch<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let mut art = (*pattern.art[0]).clone();
+        let top = art.appearance.fill_paint();
+        let mut appearance = (*art.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        art.appearance = appearance.into();
+        s.execute("document.patch", &json!({ "patterns": [{ "name": "Tiles", "art": [art] }] })).unwrap();
+        top
+    };
+    let fills = |s: &Session| {
+        s.active()
+            .unwrap()
+            .doc
+            .pattern("Tiles")
+            .unwrap()
+            .art[0]
+            .appearance
+            .items
+            .iter()
+            .filter_map(|i| if let AppearanceItem::Fill(f) = i { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&s), [extra.clone(), top.clone()], "the extra fill is there before the script runs");
+    let before = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.pattern.size = [80, 40]");
+    let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)), "the size the script set");
+    assert_eq!(fills(&s), [extra, top], "the art the script did not touch is the art it was");
+}
+
+/// Sizing a pattern writes its definition back whole, as Paper.js has the art: an image in the
+/// tile, which Paper.js never showed, stays as it was.
+fn sizing_a_pattern_keeps_the_image_it_did_not_touch<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    {
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let blob = ImageBlob::png(png);
+        let key = blob.content_key();
+        s.edit("Place a test image", |d, _| {
+            d.images.insert(key.clone(), blob);
+            Ok(())
+        })
+        .unwrap();
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let art = (*pattern.art[0]).clone();
+        let image = Node::new(
+            NodeId(9000),
+            NodeKind::Image(Box::new(ImageObject {
+                key,
+                width: 2,
+                height: 1,
+                xf: Affine::translate((5.0, 0.0)) * Affine::scale(5.0),
+                link: None,
+                placement: Default::default(),
+                pixels: None,
+            })),
+        );
+        s.execute("document.patch", &json!({ "patterns": [{ "name": "Tiles", "art": [art, image] }] })).unwrap();
+    }
+    let before = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(before.art.len(), 2, "the image is in the tile before the script runs");
+    run::<E>(&mut s, "project.activeLayer.firstChild.fillColor.pattern.size = [80, 40]");
+    let after = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+    assert_eq!(after.tile, Rect::from_origin_size(before.tile.origin(), (80.0, 40.0)), "the size the script set");
+    assert_eq!(after.art.len(), 2, "the image the script did not touch is still in the tile");
+    let NodeKind::Image(im) = &after.art[1].kind else { panic!("the second piece is the image") };
+    assert_eq!((im.width, im.height), (2, 1), "the image it was");
+    assert_eq!(im.xf, Affine::translate((5.0, 0.0)) * Affine::scale(5.0), "where it was");
+}
+
 /// A pattern that changes in the document changes in the definition the script holds.
 fn changed_patterns_reload<E: Engine>() {
     let (mut s, a, b) = document();
@@ -1221,6 +1303,44 @@ fn writes_symbols<E: Engine>() {
     let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
     let NodeKind::SymbolInstance { symbol, xf } = &added.kind else { panic!("an instance") };
     assert_eq!((symbol.as_str(), xf.translation()), ("Box", (50.0, 200.0).into()));
+}
+
+/// Moving one path of a symbol's art writes the symbol back as Paper.js has it, but the path it
+/// did not touch keeps its extra fill, which Paper.js never showed.
+fn moving_a_symbol_path_keeps_the_other_paths_extra_fill<E: Engine>() {
+    let (mut s, a, b) = document();
+    let (first_path, second_path) = (node(&s, a), node(&s, b));
+    symbols(&mut s, a);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let with_extra = |mut path: Node| {
+        let top = path.appearance.fill_paint();
+        let mut appearance = (*path.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        path.appearance = appearance.into();
+        (path, top)
+    };
+    let ((first_path, first_top), (second_path, second_top)) = (with_extra(first_path), with_extra(second_path));
+    let art = Node::group(NodeId(9100), vec![Arc::new(first_path), Arc::new(second_path)]);
+    s.execute("document.patch", &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
+    let fills = |path: &Arc<Node>| {
+        path.appearance
+            .items
+            .iter()
+            .filter_map(|i| if let AppearanceItem::Fill(f) = i { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children: before_children, .. } = &before.kind else { panic!("a group") };
+    assert_eq!(fills(&before_children[0]), [extra.clone(), first_top.clone()], "both paths have an extra fill");
+    assert_eq!(fills(&before_children[1]), [extra.clone(), second_top.clone()], "both paths have an extra fill");
+    let moved_x0 = before_children[0].geometric_bounds().unwrap().x0;
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.firstChild.position += [10, 0]");
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, .. } = &after.kind else { panic!("a group") };
+    assert_eq!(children.len(), 2, "both paths are still the symbol's art");
+    assert_eq!(children[0].geometric_bounds().unwrap().x0, moved_x0 + 10.0, "the path the script moved");
+    assert_eq!(fills(&children[0]), [first_top], "the moved path as Paper.js has it");
+    assert_eq!(fills(&children[1]), [extra, second_top], "the path it did not touch is the art it was");
 }
 
 /// A 2 × 1 image placed in the session's document: a red pixel, then a half transparent blue one.
@@ -2306,6 +2426,11 @@ macro_rules! engine_tests {
             }
 
             #[test]
+            fn moving_a_symbol_path_keeps_the_other_paths_extra_fill() {
+                super::moving_a_symbol_path_keeps_the_other_paths_extra_fill::<$engine>();
+            }
+
+            #[test]
             fn reads_images() {
                 super::reads_images::<$engine>();
             }
@@ -2348,6 +2473,16 @@ macro_rules! engine_tests {
             #[test]
             fn writes_changed_patterns() {
                 super::writes_changed_patterns::<$engine>();
+            }
+
+            #[test]
+            fn sizing_a_pattern_keeps_the_art_it_did_not_touch() {
+                super::sizing_a_pattern_keeps_the_art_it_did_not_touch::<$engine>();
+            }
+
+            #[test]
+            fn sizing_a_pattern_keeps_the_image_it_did_not_touch() {
+                super::sizing_a_pattern_keeps_the_image_it_did_not_touch::<$engine>();
             }
 
             #[test]
