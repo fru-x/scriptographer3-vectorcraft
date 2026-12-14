@@ -994,6 +994,36 @@ fn changed_gradient_keeps_its_midpoints<E: Engine>() {
     assert_eq!(got.swatch.as_deref(), Some("Ramp"), "a gradient whose stops didn't change keeps its swatch");
 }
 
+/// A gradient that fits its object stays fitted when a script changes one of its colours, and is
+/// placed where the script puts it when the script sets its origin and destination.
+fn changed_fitted_gradient_stays_fitted<E: Engine>() {
+    let (mut s, a, b) = document();
+    let mut paint = gradient(GradientKind::Linear, None);
+    if let Paint::Gradient(g) = &mut paint {
+        g.angle = 90.0;
+        g.gradient.stops[0].midpoint = 0.3;
+    }
+    fill(&mut s, a, paint.clone());
+    fill(&mut s, b, paint);
+    run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         layer.firstChild.fillColor.gradient.stops[0].color = new Color(0, 1, 0)\n\
+         layer.lastChild.fillColor = { gradient: { stops: [['red', 0], ['blue', 1]] }, origin: [0, 0], destination: [10, 0] }",
+    );
+    let Paint::Gradient(got) = node(&s, a).appearance.fill_paint() else { panic!("a gradient") };
+    assert_eq!(got.gradient.stops[0].color, Color::rgb(0.0, 1.0, 0.0), "the script changed the colour");
+    assert_eq!(got.gradient.stops[0].midpoint, 0.3, "the midpoint Paper.js can't show stays");
+    assert_eq!(got.geom, None, "still fitted to its object");
+    assert_eq!(got.angle, 90.0, "still at its angle");
+    let Paint::Gradient(got) = node(&s, b).appearance.fill_paint() else { panic!("a gradient") };
+    assert_eq!(
+        got.geom,
+        Some(GradientGeom { start: Point::new(0.0, 0.0), end: Point::new(10.0, 0.0), aspect: 1.0, focal: None }),
+        "placed where the script put it"
+    );
+}
+
 /// A gradient a script makes is placed where the script puts it, and moves with its object.
 fn writes_gradients<E: Engine>() {
     let (mut s, a, b) = document();
@@ -2225,6 +2255,11 @@ macro_rules! engine_tests {
             #[test]
             fn changed_gradient_keeps_its_midpoints() {
                 super::changed_gradient_keeps_its_midpoints::<$engine>();
+            }
+
+            #[test]
+            fn changed_fitted_gradient_stays_fitted() {
+                super::changed_fitted_gradient_stays_fitted::<$engine>();
             }
 
             #[test]
