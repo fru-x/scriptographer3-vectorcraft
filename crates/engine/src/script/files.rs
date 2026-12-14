@@ -792,15 +792,16 @@ impl Disk {
         if let Err(m) = ids.iter().try_for_each(|id| self.flush(*id)) {
             return fail(m);
         }
-        let bytes = if mode == "w" || meta.is_none() {
-            // An encoding that is not one is refused before the file is emptied.
+        let fresh = mode == "w" || meta.is_none();
+        let bytes = if fresh {
+            // An encoding that is not one is refused before anything of the file's changes.
             if Open::new(Vec::new(), encoding).is_none() {
                 return Err(HostError::Error(UNDECODABLE.to_string()));
             }
-            if std::fs::File::create(&real).is_err() {
-                return fail(WRITE_FAILED);
+            // A read-only file is not opened for writing, as it was not emptied before either.
+            if meta.as_ref().is_some_and(|m| m.permissions().readonly()) {
+                return fail(READ_ONLY);
             }
-            self.wrote(&real);
             Vec::new()
         } else {
             if meta.as_ref().is_some_and(|m| m.len() > MAX_FILE_BYTES as u64) {
@@ -821,6 +822,12 @@ impl Disk {
             bytes
         };
         let mut file = Open::new(bytes, encoding).ok_or_else(|| HostError::Error(UNDECODABLE.to_string()))?;
+        if fresh {
+            // Opening for writing empties the object, not the file: the file is emptied or made
+            // when the object is flushed, beside it and whole like every other write, so a run
+            // that stops before flushing leaves the file as it was.
+            file.dirty = true;
+        }
         if mode == "a" {
             file.pos = file.bytes.len();
         }
@@ -847,6 +854,11 @@ impl Disk {
         let moved = real.parent().is_some_and(|p| std::fs::canonicalize(p).is_ok_and(|c| c != p));
         if moved || std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(ACCESS_DENIED);
+        }
+        // A read-only file is not written over: replacing it whole beside it would succeed, where
+        // writing into it would not, so it is refused, as `save_target` refuses one.
+        if std::fs::metadata(&real).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(WRITE_FAILED);
         }
         // The file stays changed until its bytes are written, so the run's end tries it again. The
         // bytes go to a file beside it and replace it whole, so a write that fails partway leaves
@@ -1904,10 +1916,16 @@ fn write(host: &Host, a: &[Data]) -> Result<Data, HostError> {
 fn copy(host: &Host, a: &[Data]) -> Result<Data, HostError> {
     let (from, to) = (arg_text(a, 0), arg_text(a, 1));
     let mut disk = host.disk.borrow_mut();
+    // A file an open object holds may not be on disk yet, opened for writing and not yet
+    // written: flushing its holders below makes it, so the copy can still read it.
+    let held = disk.target(&from, true).ok().filter(|t| disk.open.values().any(|o| o.holds(t)));
     let source = match disk.stat(&from) {
         Ok(Some(e)) if e.file => disk.checked(&from).ok().and_then(|p| disk.scope.locate(p).ok()),
         Ok(Some(_)) => return Ok(error(NOT_REGULAR)),
-        Ok(None) => return Ok(error(NOT_FOUND)),
+        Ok(None) => match held {
+            Some(t) => Some(t),
+            None => return Ok(error(NOT_FOUND)),
+        },
         Err(m) => return Ok(error(m)),
     };
     let Some(source) = source else { return Ok(error(ACCESS_DENIED)) };

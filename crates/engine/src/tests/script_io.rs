@@ -574,6 +574,31 @@ fn script_file_whose_copy_fails_is_not_named_as_written() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// Opening a file for writing empties the object, not the file: the file keeps its old bytes
+/// until the object is flushed, and a new file is not made by opening it. Flushing without a
+/// write still empties it, as opening for writing does.
+#[test]
+fn opening_a_file_for_writing_does_not_empty_it_until_it_is_written() {
+    let base = folder("openw");
+    let mut s = with_data(&base);
+    run_in(&mut s, &base, "var f = new File(Folder.userData.fsName + '/f.txt'); f.open('w'); f.write('old'); f.close();").unwrap();
+    let r = run_in(
+        &mut s,
+        &base,
+        "var d = Folder.userData.fsName, f = new File(d + '/f.txt'); f.open('w');\n\
+         var r = new File(f.fsName), out = [r.open('r'), r.read()]; r.close();\n\
+         var n = new File(d + '/n.txt'); n.open('w'); out.push(new File(n.fsName).exists);\n\
+         f.write('new'); out.push(f.close(), n.close(), new File(n.fsName).exists);\n\
+         var g = new File(f.fsName); g.open('r'); out.push(g.read()); g.close();\n\
+         f.open('w'); out.push(f.close());\n\
+         var h = new File(f.fsName); h.open('r'); out.push(h.read()); h.close();\n\
+         vc.log(out);",
+    )
+    .unwrap();
+    assert_eq!(r["log"], json!([[true, "old", false, true, true, true, "new", true, ""]]));
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// `copy` reads its source under the rules for reading: a source that a link to a file outside the
 /// script's places replaced after it was looked up is refused, and nothing is copied.
 #[cfg(unix)]
@@ -832,7 +857,7 @@ fn script_file_hidden_renames_the_file_with_a_leading_dot() {
     let r = run_in(
         &mut s,
         &base,
-        "var d = Folder.userData.fsName, u = new File(d + '/u.txt'); u.open('w'); u.write('kept');\n\
+        "var d = Folder.userData.fsName, u = new File(d + '/u.txt'); u.open('w'); u.close(); u.open('w'); u.write('kept');\n\
          var before = u.fsName; u.hidden = true;\n\
          var out = [u.name, u.hidden, u.error, new File(d + '/.u.txt').hidden, new File(before).exists];\n\
          u.hidden = true; out.push(u.name, u.error, u.write('+'), u.close()); u.open('r'); out.push(u.read()); u.close();\n\
@@ -1125,7 +1150,7 @@ fn script_file_length_changes_reach_an_open_file() {
     let base = folder("openlength");
     let r = run(
         &base,
-        "var o = new File(Folder.temp.fsName + '/l.txt'); o.open('w'); o.write('abc');\n\
+        "var o = new File(Folder.temp.fsName + '/l.txt'); o.open('w'); o.close(); o.open('w'); o.write('abc');\n\
          new File(o.fsName).length = 1; o.write('d'); o.close();\n\
          o.open('r'); vc.log([o.read(), o.length]); o.close();",
     );
@@ -1145,7 +1170,7 @@ fn script_file_writes_keep_what_they_cannot_change() {
          k.encoding = 'nope'; out.push(k.open('w'), k.error);\n\
          k.encoding = 'UTF-8'; k.open('r'); out.push(k.read()); k.close();\n\
          out.push(k.copy(k.fsName), k.length);\n\
-         var w = new File(d + '/w.txt'); w.open('w'); w.write('abc'); new File(w.fsName).readonly = true;\n\
+         var w = new File(d + '/w.txt'); w.open('w'); w.close(); w.open('w'); w.write('abc'); new File(w.fsName).readonly = true;\n\
          var q = new File(w.fsName); q.length = 1; out.push(q.error);\n\
          new File(w.fsName).readonly = false; out.push(w.close()); w.open('r'); out.push(w.read()); w.close();\n\
          vc.log(out);",
@@ -1162,7 +1187,7 @@ fn script_file_close_that_cannot_write_keeps_the_changes() {
     let r = run_in(
         &mut s,
         &base,
-        "var u = new File(Folder.userData.fsName + '/c.txt'); u.open('w'); u.write('kept');\n\
+        "var u = new File(Folder.userData.fsName + '/c.txt'); u.open('w'); u.close(); u.open('w'); u.write('kept');\n\
          new File(u.fsName).readonly = true; var out = [u.close(), u.error]; new File(u.fsName).readonly = false;\n\
          vc.log(out); vc.log(u.fsName);",
     )
@@ -1181,7 +1206,7 @@ fn script_file_change_path_that_cannot_write_keeps_the_path() {
     let r = run_in(
         &mut s,
         &base,
-        "var u = new File(Folder.userData.fsName + '/p.txt'); u.open('w'); u.write('kept'); var was = u.fsName;\n\
+        "var u = new File(Folder.userData.fsName + '/p.txt'); u.open('w'); u.close(); u.open('w'); u.write('kept'); var was = u.fsName;\n\
          new File(was).readonly = true; var out = [u.changePath(Folder.userData.fsName + '/q.txt'), u.error, u.fsName == was];\n\
          new File(was).readonly = false; vc.log(out);",
     )
@@ -1199,7 +1224,7 @@ fn script_file_opened_again_after_a_failed_close_keeps_the_later_text() {
     let r = run_in(
         &mut s,
         &base,
-        "var u = new File(Folder.userData.fsName + '/r.txt'); u.open('w'); u.write('old');\n\
+        "var u = new File(Folder.userData.fsName + '/r.txt'); u.open('w'); u.close(); u.open('w'); u.write('old');\n\
          new File(u.fsName).readonly = true; var out = [u.close()]; new File(u.fsName).readonly = false;\n\
          out.push(u.open('w'), u.write('new'), u.close()); vc.log(out); vc.log(u.fsName);",
     )
@@ -1240,9 +1265,9 @@ fn script_file_remove_and_rename_of_an_open_file() {
         &mut s,
         &base,
         "var d = Folder.userData.fsName, out = [];\n\
-         var a = new File(d + '/a.txt'); a.open('w'); a.write('a'); out.push(new File(a.fsName).remove());\n\
-         var b = new File(d + '/b.txt'); b.open('w'); b.write('b'); var c = new File(b.fsName); out.push(c.rename('c.txt'), b.close());\n\
-         var e = new File(d + '/e.txt'); e.open('w'); e.write('e'); new File(e.fsName).readonly = true;\n\
+         var a = new File(d + '/a.txt'); a.open('w'); a.close(); a.open('w'); a.write('a'); out.push(new File(a.fsName).remove());\n\
+         var b = new File(d + '/b.txt'); b.open('w'); b.close(); b.open('w'); b.write('b'); var c = new File(b.fsName); out.push(c.rename('c.txt'), b.close());\n\
+         var e = new File(d + '/e.txt'); e.open('w'); e.close(); e.open('w'); e.write('e'); new File(e.fsName).readonly = true;\n\
          out.push(e.remove(), e.error, e.exists); new File(e.fsName).readonly = false;\n\
          vc.log(out); vc.log(d);",
     )
@@ -1334,7 +1359,7 @@ fn script_file_close_that_fails_can_be_tried_again() {
     let base = folder("closeagain");
     let r = run(
         &base,
-        "var d = Folder.temp.fsName, f = new File(d + '/f.txt'); f.open('w'); f.write('kept');\n\
+        "var d = Folder.temp.fsName, f = new File(d + '/f.txt'); f.open('w'); f.close(); f.open('w'); f.write('kept');\n\
          new File(f.fsName).readonly = true; var out = [f.close(), f.error];\n\
          new File(f.fsName).readonly = false; out.push(f.close());\n\
          var g = new File(f.fsName); g.open('r'); out.push(g.read()); g.close(); vc.log(out);",
@@ -1503,7 +1528,8 @@ fn script_file_length_counts_the_growth_of_every_open_object() {
 }
 
 /// `copy` onto another name of the same file, a hard link, keeps the file's bytes, and what the
-/// source's open object holds is in the file when `copy` returns.
+/// source's open object holds is in the file, under the source's name, when `copy` returns:
+/// writing it replaces the file whole, so the other hard link keeps the inode — and bytes — it had.
 #[test]
 fn script_file_copy_onto_a_hard_link_of_itself_keeps_the_file() {
     let base = folder("copylink");
@@ -1520,9 +1546,9 @@ fn script_file_copy_onto_a_hard_link_of_itself_keeps_the_file() {
     assert!(pump_to_picker(&mut s).is_none());
     assert!(s.script_pick(crate::script::files::PickAnswer::Allow { paths: vec![picked.to_string_lossy().into_owned()], always: false }));
     let r = pump_to_picker(&mut s).unwrap().unwrap();
-    assert_eq!(r["log"], json!([[true, "new"]]));
+    assert_eq!(r["log"], json!([[true, "keep"]]));
     assert_eq!(std::fs::read(picked.join("a.txt")).unwrap(), b"new");
-    assert_eq!(std::fs::read(picked.join("b.txt")).unwrap(), b"new");
+    assert_eq!(std::fs::read(picked.join("b.txt")).unwrap(), b"keep");
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -1953,7 +1979,7 @@ fn script_files_left_open_that_cannot_be_written_fail_the_run() {
     let r = run_in(
         &mut s,
         &base,
-        "var u = new File(Folder.userData.fsName + '/ro.txt'); u.open('w'); u.write('x'); new File(u.fsName).readonly = true; vc.log(u.fsName);",
+        "var u = new File(Folder.userData.fsName + '/ro.txt'); u.open('w'); u.close(); u.open('w'); u.write('x'); new File(u.fsName).readonly = true; vc.log(u.fsName);",
     );
     let report = s.script_report().unwrap();
     let path = PathBuf::from(report["log"][0].as_str().unwrap_or_default());
@@ -2439,6 +2465,7 @@ fn script_files_open_under_a_withdrawn_grant_keep_their_unwritten_changes() {
     let dir = base.join("picked");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out.txt");
+    write(&out, b"");
     let text = format!(
         "var f = new File({:?});\n\
          if (!f.open('w')) vc.log(['asked', !!Folder.selectDialog('p')]);\n\
@@ -2474,6 +2501,7 @@ fn script_files_open_under_a_withdrawn_grant_are_written_in_the_order_they_were_
     let dir = base.join("picked");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out.txt");
+    write(&out, b"");
     let text = format!(
         "var f = new File({:?});\n\
          if (!f.open('w')) vc.log(['asked', !!Folder.selectDialog('p')]);\n\
