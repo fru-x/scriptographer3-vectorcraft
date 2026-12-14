@@ -5,6 +5,7 @@
 //! of that document ([`Documents`]).
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod binding;
 mod documents;
