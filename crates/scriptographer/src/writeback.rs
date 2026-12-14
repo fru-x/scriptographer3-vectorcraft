@@ -76,11 +76,13 @@ fn compound_owner<H: Clone + 'static>(call: &mut dyn Call<H>, change: &Change<H>
 }
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
-/// when they change nothing.
+/// when they change nothing. `others` are the other open documents: an item that arrives from
+/// one of them unchanged goes in as it was there ([`News::kept_moved_art`]).
 pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
     doc: &Arc<Document>,
+    others: &[Arc<Document>],
     changes: Vec<Change<H>>,
     definitions: &[H],
     artboards: Vec<Json>,
@@ -91,7 +93,15 @@ pub(crate) fn patch<H: Clone + 'static>(
     let (patterns, symbols) = written_definitions(call, doc, definitions)?;
     let mut remove = Vec::new();
     let mut replace = Vec::new();
-    let mut news = News { insert: Vec::new(), inserted: Vec::new(), new: HashMap::new(), order: Vec::new(), images: Vec::new() };
+    let mut news = News {
+        insert: Vec::new(),
+        inserted: Vec::new(),
+        new: HashMap::new(),
+        order: Vec::new(),
+        images: Vec::new(),
+        others: others.to_vec(),
+        candidates: None,
+    };
     let mut parents = Vec::new();
     // A compound path's children are its geometry: a change of one, or of which it has, is the
     // compound's.
@@ -432,6 +442,11 @@ struct News<H> {
     order: Vec<Json>,
     /// The images the new and changed rasters show.
     images: Vec<ImageBlob>,
+    /// The other open documents, whose nodes a new item may have come from.
+    others: Vec<Arc<Document>>,
+    /// Those documents' nodes as Paper.js shows them, built on first use: the JSON, the index
+    /// into `others` and the node's id there.
+    candidates: Option<Vec<(Json, usize, NodeId)>>,
 }
 
 impl<H: Clone + 'static> News<H> {
@@ -460,6 +475,11 @@ impl<H: Clone + 'static> News<H> {
                 return Ok(None);
             }
         };
+        // An item that came from another document and that the script didn't change goes in as
+        // it was there, with what Paper.js can't show in it:
+        if let Some(kept) = self.kept_moved_art(&node) {
+            node = kept;
+        }
         if let NodeKind::Text(t) = &mut node.kind {
             let link = link(call, item)?;
             **t = text::written(None, None, (**t).clone(), link);
@@ -492,6 +512,41 @@ impl<H: Clone + 'static> News<H> {
             self.order.push(json!({ "parent": { "new": k }, "children": slots }));
         }
         Ok(Some(k))
+    }
+
+    /// The node `new` as it was in another open document, when the script didn't change it on
+    /// its way: the one node among the other documents' that is, as Paper.js shows both
+    /// ([`same_art`]), so what Paper.js can't show in it — more fills and strokes, a live
+    /// shape — stays. `None` when it is text, which goes back by its story, when Paper.js has
+    /// no shape for it, or when no node or more than one matches.
+    fn kept_moved_art(&mut self, new: &Node) -> Option<Node> {
+        if matches!(new.kind, NodeKind::Text(_)) {
+            return None;
+        }
+        let shown = tree_json(new)?;
+        if self.candidates.is_none() {
+            let mut candidates = Vec::new();
+            for (index, doc) in self.others.iter().enumerate() {
+                doc.walk(|candidate| {
+                    if let Some(json) = tree_json(candidate) {
+                        candidates.push((json, index, candidate.id));
+                    }
+                });
+            }
+            self.candidates = Some(candidates);
+        }
+        let candidates = self.candidates.as_ref()?;
+        let mut found = None;
+        for (json, index, id) in candidates {
+            if is_close(json, &shown) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((*index, *id));
+            }
+        }
+        let (index, id) = found?;
+        self.others.get(index)?.node(id).cloned()
     }
 }
 

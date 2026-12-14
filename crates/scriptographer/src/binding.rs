@@ -365,6 +365,7 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         };
         let active = state(&self.host().borrow())?.binding.active;
         documents.sort_by_key(|(uid, ..)| Some(*uid) != active);
+        let docs: Vec<(u64, Arc<Document>)> = documents.iter().map(|(uid, _, doc, _)| (*uid, doc.clone())).collect();
         // Not borrowed while the write-back calls into the script, which may need the host.
         self.engine().with_call(|call| {
             let mut patches = Vec::new();
@@ -384,7 +385,8 @@ impl<E: Engine> Documents<E> for Runtime<E> {
                         _ => definitions.push(object(call, &entry, "definition")?),
                     }
                 }
-                patches.extend(writeback::patch(call, uid, &doc, list, &definitions, artboards)?);
+                let others: Vec<Arc<Document>> = docs.iter().filter(|(u, _)| *u != uid).map(|(_, doc)| doc.clone()).collect();
+                patches.extend(writeback::patch(call, uid, &doc, &others, list, &definitions, artboards)?);
             }
             Ok(patches)
         })
