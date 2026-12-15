@@ -12,7 +12,7 @@ use craft_geom::PathData;
 use serde_json::{Map, Value as Json, json};
 use vectorcraft_doc::{Appearance, Document, Node};
 use vectorcraft_effects::script::{self, INPUT, OUTPUT};
-use vectorcraft_plugins::Manifest;
+use vectorcraft_plugins::{Manifest, ParamSpec};
 
 use crate::{Call, Engine, Error, HostFunction, Runtime, Scope, Value, call_bundle, state, state_mut};
 
@@ -81,7 +81,7 @@ impl Drop for Defined {
 }
 
 /// The manifest of the effect `kind`, its parameters as the Palette components that describe them
-/// (`number`, `slider`, `boolean`, `list` of texts, `string`); others, which effect dialogs don't
+/// (`number`, `slider`, `boolean`, `list` of texts, `string`, `color`); others, which effect dialogs don't
 /// show, are left out.
 fn manifest(kind: &str, label: &str, parameters: &Json) -> Result<Manifest, Error> {
     if kind.contains('.') {
@@ -109,6 +109,12 @@ fn param(c: &Json) -> Option<Json> {
             json!({ "type": "choice", "options": options, "default": value.as_str().or(options.first().copied()) })
         }
         "string" => json!({ "type": "string", "default": value.as_str().unwrap_or_default() }),
+        "color" => {
+            // A Paper.js `Color` reaches `param()` as its components (`[0, 1, 0]` for green):
+            // as a hex string or colour object it passes through as written.
+            let default = if value.is_string() || value.is_object() { value.clone() } else { color_hex(value).map_or(Json::Null, |hex| json!(hex)) };
+            json!({ "type": "color", "default": default })
+        }
         _ => return None,
     };
     if let Some(label) = c["label"].as_str() {
@@ -126,6 +132,13 @@ fn param(c: &Json) -> Option<Json> {
         });
     }
     Some(param)
+}
+
+/// A colour parameter's value as `#rrggbb`, as the dialog reads and returns it: a hex string or
+/// a colour object (as manifests accept them), or a Paper.js colour as JSON (`[r, g, b]`,
+/// `['gray', k]`, `['hsb', …]`, `['hsl', …]`; its alpha left out, as the dialog's colour has none).
+fn color_hex(value: &Json) -> Option<String> {
+    vectorcraft_plugins::manifest::color_value(value).map(|c| c.to_hex()).or_else(|| crate::writeback::color(value).map(|(c, _)| c.to_hex()))
 }
 
 /// What a runtime draws of the effects its scripts define.
@@ -223,11 +236,26 @@ fn draw_effect<E: Engine>(
     let appearance = Appearance { effects: Vec::new(), ..(*node.appearance).clone() };
     let art = crate::host::tree_json(&Node::path(node.id, path.clone(), appearance)).ok_or_else(|| Error::Script("no art for the effect".into()))?;
     let kind = script::script_type(&effect.id).unwrap_or_default().to_owned();
-    let parameters = crate::effects::effect_json(&vectorcraft_doc::Effect {
+    let mut parameters = crate::effects::effect_json(&vectorcraft_doc::Effect {
         params: vectorcraft_effects::merged_params(&effect.id, &effect.params),
         ..effect.clone()
     })["parameters"]
         .clone();
+    // Paper.js reads a colour given as a hex string, but not the colour object a default
+    // resolves to (or any other form a stored value may take): give `onApply()` the one
+    // form, as the dialog returns it.
+    if let Some(manifest) = script::manifest(&effect.id)
+        && let Some(params) = parameters.as_object_mut()
+    {
+        for (key, param) in &manifest.params {
+            if matches!(param.spec, ParamSpec::Color { .. })
+                && let Some(value) = params.get_mut(key)
+                && let Some(hex) = color_hex(value)
+            {
+                *value = json!(hex);
+            }
+        }
+    }
     let output = runtime.engine().with_call(|call| {
         let parameters = crate::binding::js_value(call, &parameters)?;
         let args =
@@ -270,14 +298,24 @@ mod tests {
             "even": { "type": "boolean", "value": true },
             "style": { "type": "list", "options": ["a", "b"], "value": "b" },
             "note": { "type": "string" },
-            "tint": { "type": "color", "value": "#ff0000" }
+            "tint": { "type": "color", "value": "#ff0000" },
+            "paper": { "type": "color", "value": [0, 1, 0] }
         });
         let manifest = manifest("wobble", "Wobble", &components).unwrap();
         assert_eq!((manifest.id.as_str(), manifest.name.as_str()), ("wobble", "Wobble"));
         let params = serde_json::to_value(&manifest).unwrap()["params"].clone();
         assert_eq!(params["amount"], json!({ "type": "number", "min": 0.0, "max": 100.0, "default": 5.0, "label": "Amount", "unit": "pt" }));
         assert_eq!((&params["even"]["default"], &params["style"]["default"], &params["note"]["type"]), (&json!(true), &json!("b"), &json!("string")));
-        assert!(params.get("tint").is_none(), "a color isn't an effect parameter");
+        assert_eq!(
+            params["tint"],
+            json!({ "type": "color", "default": "#ff0000" }),
+            "a color is an effect parameter: the manifest has a color selector and the dialog reads and returns #rrggbb"
+        );
+        assert_eq!(
+            params["paper"],
+            json!({ "type": "color", "default": "#00ff00" }),
+            "a Paper.js Color reaches param() as its components, [0, 1, 0] for green"
+        );
         assert!(super::manifest("my.wobble", "Wobble", &json!({})).is_err(), "a type with a dot would be an app effect's");
     }
 }
