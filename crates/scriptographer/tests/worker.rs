@@ -162,6 +162,11 @@ fn left(s: &Session) -> f64 {
     s.active().unwrap().doc.layers[0].children().unwrap()[0].geometric_bounds().unwrap().x0
 }
 
+/// The ids of the first layer's children, from the bottom up.
+fn child_ids(s: &Session) -> Vec<vectorcraft_doc::NodeId> {
+    s.active().unwrap().doc.layers[0].children().unwrap().iter().map(|child| child.id).collect()
+}
+
 #[test]
 fn a_script_runs_on_its_thread_and_its_changes_come_back() {
     let mut s = session();
@@ -257,32 +262,30 @@ fn a_script_stopped_in_a_host_call_stops() {
     assert!(settle(&mut s, &worker).is_some(), "it stopped with an error");
 }
 
-/// A frame that adds an item to a layer of many costs little: the layer is written without its
-/// children, which it keeps.
+/// A frame that adds an item to a layer of many leaves the layer's other children as they are: the
+/// layer is written without them. `examples/frames.rs` times it, and the three below.
 #[test]
-fn adding_to_a_big_layer_is_quick() {
+fn adding_to_a_big_layer_keeps_its_children() {
     let mut s = session();
     let worker = spawn();
     let script = "for (var i = 0; i < 40000; i++) Path.circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
                   function onFrame() { Path.circle([0, 0], 1) }";
     send(&s, &worker, Work::Execute(script.into()));
     assert_eq!(settle(&mut s, &worker), None);
-    // The first frame reads the layer's children into the project:
-    send_at(&s, &worker, 20.0, Work::Frame);
-    assert_eq!(settle(&mut s, &worker), None);
-    wait_until(40.0, true);
-    let start = std::time::Instant::now();
-    send_at(&s, &worker, 40.0, Work::Frame);
-    assert_eq!(settle(&mut s, &worker), None);
-    // Six times as long without (150 ms):
-    assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
+    let before = child_ids(&s);
+    for now in [20.0, 40.0] {
+        send_at(&s, &worker, now, Work::Frame);
+        assert_eq!(settle(&mut s, &worker), None);
+    }
+    let after = child_ids(&s);
+    assert_eq!(after.len(), before.len() + 2, "each frame adds one");
+    assert!(after.starts_with(&before), "on top of the others");
 }
 
-/// New items that a frame adds on top of a layer of many go in by their places, without the
-/// layer's children: they cost a fraction of new items that go in below each other, which need
-/// them. Timed against each other, as the machine's load varies.
+/// New items that a frame adds to a layer of many go in where the script puts them: on top by
+/// their places, and below each other with the layer's children.
 #[test]
-fn adding_on_top_of_a_big_layer_leaves_its_children_out() {
+fn new_items_go_on_top_of_a_big_layer_or_below_it() {
     let mut s = session();
     let worker = spawn();
     let script = "for (var i = 0; i < 40000; i++) Path.circle([i % 200 * 5, Math.floor(i / 200) * 5], 2)\n\
@@ -290,74 +293,52 @@ fn adding_on_top_of_a_big_layer_leaves_its_children_out() {
                   function onFrame() { for (var i = 0; i < 2; i++) globalThis.below ? layer.insertChild(0, new Path()) : new Path() }";
     send(&s, &worker, Work::Execute(script.into()));
     assert_eq!(settle(&mut s, &worker), None);
-    let mut now = 0.0;
-    let mut time = |s: &mut Session, below: bool| {
-        send(s, &worker, Work::Execute(format!("globalThis.below = {below}")));
-        assert_eq!(settle(s, &worker), None);
-        (0..4)
-            .map(|_| {
-                now += 20.0;
-                wait_until(now, true);
-                let start = std::time::Instant::now();
-                send_at(s, &worker, now, Work::Frame);
-                assert_eq!(settle(s, &worker), None);
-                start.elapsed().as_secs_f64()
-            })
-            .reduce(f64::min)
-            .unwrap_or_default()
-    };
-    let (on_top, below) = (time(&mut s, false), time(&mut s, true));
-    assert!(on_top < below / 2.0, "{on_top} s on top, {below} s below");
+    for (now, below) in [(20.0, false), (40.0, true)] {
+        send(&s, &worker, Work::Execute(format!("globalThis.below = {below}")));
+        assert_eq!(settle(&mut s, &worker), None);
+        let before = child_ids(&s);
+        send_at(&s, &worker, now, Work::Frame);
+        assert_eq!(settle(&mut s, &worker), None);
+        let after = child_ids(&s);
+        assert_eq!(after.len(), before.len() + 2);
+        assert!(if below { after.ends_with(&before) } else { after.starts_with(&before) }, "below: {below}");
+    }
 }
 
-/// A frame costs little while many objects are selected: the script's selection is read in one
-/// call. The quickest of a few frames, as the machine's load varies: about five times as long
-/// without (14 ms).
+/// A script sees a selection of many objects, and its frames leave it as it is.
 #[test]
-fn frames_with_a_big_selection_are_quick() {
+fn frames_keep_a_big_selection() {
     let mut s = session();
     for i in 0..20000 {
         s.execute("shape.ellipse", &json!({"x": (i % 200) * 5, "y": (i / 200) * 5, "width": 4, "height": 3})).unwrap();
     }
     s.execute("select.all", &json!({})).unwrap();
+    let selected = s.active().unwrap().selection.clone();
     let worker = spawn();
-    send(&s, &worker, Work::Execute("function onFrame() {}".into()));
+    send(&s, &worker, Work::Execute("function onFrame() { console.log(project.selectedItems.length) }".into()));
     assert_eq!(settle(&mut s, &worker), None);
-    let quickest = (1..6)
-        .map(|i| {
-            wait_until(20.0 * f64::from(i), true);
-            let start = std::time::Instant::now();
-            send_at(&s, &worker, 20.0 * f64::from(i), Work::Frame);
-            assert_eq!(settle(&mut s, &worker), None);
-            start.elapsed()
-        })
-        .skip(1)
-        .min()
-        .unwrap_or_default();
-    assert!(quickest < Duration::from_millis(8), "{quickest:?}");
+    send_at(&s, &worker, 20.0, Work::Frame);
+    assert_eq!(settle_output(&mut s, &worker), (vec!["20001".into()], None));
+    assert_eq!(s.active().unwrap().selection, selected);
 }
 
-/// After an edit in a big layer, a script catches up without measuring the layer: bounds are
-/// measured when it asks for them.
+/// After an edit in a big layer, a script catches up: it measures the bounds it asks for as they
+/// now are.
 #[test]
-fn an_edit_in_a_big_layer_costs_a_frame_little() {
+fn a_script_sees_an_edit_in_a_big_layer() {
     let mut s = session();
     for i in 0..20000 {
         s.execute("shape.ellipse", &json!({"x": (i % 200) * 5, "y": (i / 200) * 5, "width": 4, "height": 3})).unwrap();
     }
     let worker = spawn();
-    send(&s, &worker, Work::Execute("var count = project.activeLayer.children.length\nfunction onFrame() {}".into()));
+    send(&s, &worker, Work::Execute("function onFrame() { console.log(project.activeLayer.children[100].bounds.x) }".into()));
     assert_eq!(settle(&mut s, &worker), None);
     send_at(&s, &worker, 20.0, Work::Frame);
-    assert_eq!(settle(&mut s, &worker), None);
-    let id = s.active().unwrap().doc.layers[0].children().unwrap()[100].id.0;
+    assert_eq!(settle_output(&mut s, &worker), (vec!["495".into()], None));
+    let id = child_ids(&s)[100].0;
     s.execute("object.move", &json!({"ids": [id], "dx": 1, "dy": 0})).unwrap();
-    wait_until(40.0, true);
-    let start = std::time::Instant::now();
     send_at(&s, &worker, 40.0, Work::Frame);
-    assert_eq!(settle(&mut s, &worker), None);
-    // Measuring the layer took 11 ms in a release build:
-    assert!(start.elapsed() < Duration::from_millis(5), "{:?}", start.elapsed());
+    assert_eq!(settle_output(&mut s, &worker), (vec!["496".into()], None));
 }
 
 /// A script that fills V8's heap stops with an error, where V8 would end the app.
