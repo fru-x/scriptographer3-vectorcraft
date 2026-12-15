@@ -4373,8 +4373,9 @@ through `$`:
   fractional dimensions round up. `imageCapture` rounds each dimension to the nearest whole pixel. `rasterize` and `imageCapture` send command warnings to the Script Console with the method name.
   `rasterize` keeps the selection, less the art it replaces. With
   `clippingMask` the `RasterItem` is the image inside its clip group. `transparency` wins over `backgroundBlack`, and
-  `padding` takes 0 to 1,000 points. `convertSpotColors`, `convertTextToOutlines` and `includeLayers` true throw an
-  error that says they are not available yet. `imageCapture` writes a PNG, and the file's name must end with `.png`. With
+  `padding` takes 0 to 1,000 points. With `convertTextToOutlines`, the source art's text is outlined on the copies
+  the command renders. `convertSpotColors` and `includeLayers` true throw an error that says they are not
+  available yet. `imageCapture` writes a PNG, and the file's name must end with `.png`. With
   `transparency` the image keeps its transparency; otherwise it is drawn on `matteColor` with `matte`, and on white
   without. `matteColor` is a record with `red`, `green` and `blue` from 0 to 255. The file is checked as a `File`
   opened for writing is checked, and a path that is an open document's file or a file one of them links throws an

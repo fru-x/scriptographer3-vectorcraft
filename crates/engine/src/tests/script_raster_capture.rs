@@ -133,6 +133,36 @@ fn script_rasterize_clip_mask_returns_image_child() {
     assert_eq!(out, [json!(["RasterItem", "GroupItem"])]);
 }
 
+/// With `convertTextToOutlines`, the text is outlined on the copies the command renders and the
+/// image covers those outlines at the requested resolution; the document's text is the art replaced.
+#[test]
+fn script_rasterize_converts_text_to_outlines() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    let t = NodeId(s.execute("text.create", &json!({"x": 20, "y": 80, "text": "Type", "size": 40})).unwrap()["id"].as_u64().unwrap());
+    let bounds = {
+        let st = s.active().unwrap();
+        let text = st.doc.node(t).unwrap().clone();
+        let outlined = crate::cmd::flatten::outlined_text(&text).unwrap();
+        vectorcraft_render::drawn_bounds(&st.doc, &outlined).unwrap()
+    };
+    let out = log(
+        &mut s,
+        "var d = app.activeDocument, o = new RasterizeOptions(); o.convertTextToOutlines = true; o.resolution = 144; o.transparency = true;\
+         vc.log(d.rasterize(d.pageItems[0], undefined, o).typename);",
+    );
+    assert_eq!(out, [json!("RasterItem")]);
+    assert!(s.active().unwrap().doc.node(t).is_none(), "the text is replaced by the image");
+    let [(w, h)] = images(&s)[..] else { panic!("one image: {:?}", images(&s)) };
+    // 144 ppi is twice 72: the image covers the outlined text's bounds, whole pixels.
+    let want = |pt: f64| (pt * 2.0).ceil() as i64;
+    assert!((i64::from(w) - want(bounds.width())).abs() <= 1, "width {w} for bounds {}", bounds.width());
+    assert!((i64::from(h) - want(bounds.height())).abs() <= 1, "height {h} for bounds {}", bounds.height());
+    let blob = s.active().unwrap().doc.images.values().next().unwrap();
+    let pixels = image::load_from_memory(&blob.bytes).unwrap().to_rgba8();
+    assert!(pixels.pixels().any(|p| p[3] == 255), "the outlined text is in the image");
+}
+
 #[test]
 fn script_rasterize_clip_bounds_cut_the_image() {
     let (mut s, ..) = doc();
@@ -410,7 +440,6 @@ fn script_rasterize_rejects_bad_options() {
         ("var o = new RasterizeOptions(); o.antiAliasingMethod = 'smooth';", "AntiAliasingMethod value"),
         ("var o = new RasterizeOptions(); o.colorModel = AntiAliasingMethod.None;", "RasterizationColorModel value"),
         ("var o = new RasterizeOptions(); o.clippingMask = 1;", "true or false"),
-        ("var o = new RasterizeOptions(); o.convertTextToOutlines = true;", "not available yet"),
         ("var o = new RasterizeOptions(); o.includeLayers = true;", "not available yet"),
         ("var o = new RasterizeOptions(); o.convertSpotColors = true;", "not available yet"),
         ("var o = new ImageCaptureOptions();", "RasterizeOptions object"),

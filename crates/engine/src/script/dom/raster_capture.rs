@@ -18,8 +18,9 @@
 //!   this document, none listed twice, inside another listed one or a path of a compound path, and
 //!   none locked or in a locked layer or group. It keeps the selection, less the art it replaces,
 //!   and gives the new `RasterItem`: with `clippingMask`, the image inside its clip group.
-//!   `transparency` wins over `backgroundBlack`. `convertSpotColors`, `convertTextToOutlines` and
-//!   `includeLayers` true throw an error that says they are not available yet.
+//!   `transparency` wins over `backgroundBlack`. With `convertTextToOutlines`, the source art's
+//!   text is outlined on the copies the command renders. `convertSpotColors` and `includeLayers`
+//!   true throw an error that says they are not available yet.
 //! - `imageCapture` writes a PNG, and the file's name must end with `.png`. Without `clipBounds` it
 //!   captures the bounds of all the visible art, on the artboards or off them. With
 //!   `transparency` the image keeps its transparency; otherwise it is drawn on `matteColor` with
@@ -129,7 +130,8 @@ fn check_size(region: Rect, ppi: f64) -> std::result::Result<(), HostError> {
 /// `object.rasterize`'s params for the `RasterizeOptions` fields `items` (`None`: the defaults),
 /// with every option given.
 fn rasterize_params(items: Option<&[(String, Data)]>) -> std::result::Result<Map<String, Value>, HostError> {
-    let (mut anti_alias, mut black, mut clear, mut clip, mut model, mut padding, mut ppi) = ("art", false, false, false, "document", 0.0, 300.0);
+    let (mut anti_alias, mut black, mut clear, mut clip, mut model, mut outlines, mut padding, mut ppi) =
+        ("art", false, false, false, "document", false, 0.0, 300.0);
     for (k, v) in items.unwrap_or_default() {
         if matches!(v, Data::Undefined) {
             continue;
@@ -155,7 +157,8 @@ fn rasterize_params(items: Option<&[(String, Data)]>) -> std::result::Result<Map
             }
             "padding" => padding = number_in(v, &what, 0.0, MAX_PADDING)?,
             "resolution" => ppi = number_in(v, &what, MIN_RESOLUTION, MAX_RESOLUTION)?,
-            "convertSpotColors" | "convertTextToOutlines" | "includeLayers" if boolean(v, &what)? => {
+            "convertTextToOutlines" => outlines = boolean(v, &what)?,
+            "convertSpotColors" | "includeLayers" if boolean(v, &what)? => {
                 return Err(HostError::Error(format!("{what} is not available yet")));
             }
             _ => {}
@@ -175,6 +178,7 @@ fn rasterize_params(items: Option<&[(String, Data)]>) -> std::result::Result<Map
     p.insert("padding".into(), json!(padding));
     p.insert("colorModel".into(), json!(model));
     p.insert("clippingMask".into(), json!(clip));
+    p.insert("convertTextToOutlines".into(), json!(outlines));
     Ok(p)
 }
 
