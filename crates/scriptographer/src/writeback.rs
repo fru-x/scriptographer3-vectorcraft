@@ -76,7 +76,8 @@ fn compound_owner<H: Clone + 'static>(call: &mut dyn Call<H>, change: &Change<H>
 }
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
-/// when they change nothing.
+/// when they change nothing. `transform_pattern_tiles` is the app's preference of that name:
+/// whether moving patterned art takes its tiles with it.
 pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
@@ -84,6 +85,7 @@ pub(crate) fn patch<H: Clone + 'static>(
     changes: Vec<Change<H>>,
     definitions: &[H],
     artboards: Vec<Json>,
+    transform_pattern_tiles: bool,
 ) -> Result<Option<Patch<H>>, Error> {
     // New definitions get their keys before the items that use them are exported, so they refer
     // to them by key:
@@ -110,7 +112,7 @@ pub(crate) fn patch<H: Clone + 'static>(
             }
             Some(id) => {
                 if change.flags & change::CONTENT != 0 {
-                    replace.extend(replaced(call, doc, node(doc, id)?, change, &mut news.images)?);
+                    replace.extend(replaced(call, doc, node(doc, id)?, change, &mut news.images, transform_pattern_tiles)?);
                     replaced_ids.push(id);
                     if is_text(&change.class) {
                         texts.push(change.item.clone());
@@ -140,7 +142,7 @@ pub(crate) fn patch<H: Clone + 'static>(
     for (id, item) in compounds {
         if !replaced_ids.contains(&id) {
             let change = Change::read(call, item, change::CONTENT, false)?;
-            replace.extend(replaced(call, doc, node(doc, id)?, &change, &mut news.images)?);
+            replace.extend(replaced(call, doc, node(doc, id)?, &change, &mut news.images, transform_pattern_tiles)?);
             replaced_ids.push(id);
         }
     }
@@ -153,7 +155,7 @@ pub(crate) fn patch<H: Clone + 'static>(
                 && !replaced_ids.contains(&NodeId(key as u64))
             {
                 let change = Change::read(call, linked.clone(), change::CONTENT, false)?;
-                replace.extend(replaced(call, doc, node(doc, NodeId(key as u64))?, &change, &mut news.images)?);
+                replace.extend(replaced(call, doc, node(doc, NodeId(key as u64))?, &change, &mut news.images, transform_pattern_tiles)?);
                 replaced_ids.push(NodeId(key as u64));
                 texts.push(linked);
             }
@@ -723,19 +725,21 @@ fn replaced<H: Clone + 'static>(
     original: &Node,
     change: &Change<H>,
     images: &mut Vec<ImageBlob>,
+    transform_pattern_tiles: bool,
 ) -> Result<Option<Json>, Error> {
     let mut node = original.clone();
     let before = item_json(original, &Default::default());
     match change.class.as_str() {
         "Path" | "CompoundPath" => {
             let json = export(call, &change.item)?;
-            apply(&mut node, &json, &before)?;
+            apply(&mut node, &json, &before, transform_pattern_tiles)?;
         }
         "Shape" => {
             let json = export(call, &change.item)?;
             let props = json.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
             match live_shape(&props) {
                 Some(live) => {
+                    let moved = matches!(&node.kind, NodeKind::Path { path, .. } if !is_same_path(path, &live.to_path()));
                     if let NodeKind::Path { path, live: shape, .. } = &mut node.kind
                         && !is_same_path(path, &live.to_path())
                     {
@@ -743,14 +747,14 @@ fn replaced<H: Clone + 'static>(
                         *shape = Some(Box::new(live));
                     }
                     let mut appearance = (*node.appearance).clone();
-                    apply_style(&mut appearance, &props, &before[1]);
+                    apply_style(&mut appearance, &props, &before[1], !transform_pattern_tiles && moved);
                     node.appearance = appearance.into();
                     apply_attributes(&mut node, &props, &before[1]);
                 }
                 // One that no live shape is, as its path:
                 None => {
                     let path = crate::handle(method(call, &change.item, "toPath", &[Value::Bool(false)])?, "path")?;
-                    apply(&mut node, &export(call, &path)?, &before)?;
+                    apply(&mut node, &export(call, &path)?, &before, transform_pattern_tiles)?;
                 }
             }
         }
@@ -880,11 +884,12 @@ fn attributes<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Ma
 }
 
 /// Applies a path or compound path's Paper.js JSON to `node`, where it differs from `before`, the
-/// JSON the item was read with.
-pub fn apply(node: &mut Node, json: &Json, before: &Json) -> Result<(), Error> {
+/// JSON the item was read with. `transform_pattern_tiles` is the app's preference of that name.
+pub fn apply(node: &mut Node, json: &Json, before: &Json, transform_pattern_tiles: bool) -> Result<(), Error> {
     let props = json.get(1).and_then(Json::as_object).ok_or_else(|| Error::Script("not an item's JSON".into()))?;
     let before_props = before.get(1).cloned().unwrap_or(Json::Null);
     let path = path_data(json, node.path_data())?;
+    let moved = node.path_data().is_some_and(|was| !is_same_path(was, &path));
     // A live shape whose geometry a script changed is a plain path, as after any path edit. The
     // points it didn't move stay exactly as they were:
     match &mut node.kind {
@@ -903,7 +908,7 @@ pub fn apply(node: &mut Node, json: &Json, before: &Json) -> Result<(), Error> {
         *rule = fill_rule(&json[1]);
     }
     let mut appearance = (*node.appearance).clone();
-    apply_style(&mut appearance, props, &before_props);
+    apply_style(&mut appearance, props, &before_props, !transform_pattern_tiles && moved);
     node.appearance = appearance.into();
     apply_attributes(node, props, &before_props);
     Ok(())
@@ -959,8 +964,10 @@ fn apply_attributes(node: &mut Node, props: &Map<String, Json>, before: &Json) {
     }
 }
 
-/// The top fill and stroke and their order, where they differ from `before`.
-fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json) {
+/// The top fill and stroke and their order, where they differ from `before`. `tiles_stay` (the
+/// item moved and Transform Pattern Tiles is off) keeps a pattern's matrix as it was: Paper.js
+/// folds the move into it, and the tiles belong in the document, not on the art.
+fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json, tiles_stay: bool) {
     let changed = |key: &str| {
         let now = props.get(key).unwrap_or(&Json::Null);
         (now != before.get(key).unwrap_or(&Json::Null)).then_some(now)
@@ -968,7 +975,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
     let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
     if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
-        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), before.get("fillColor"));
+<        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), before.get("fillColor"));
         appearance.set_fill(kept);
     }
     if let Some(alpha) = alpha("fillColor")
@@ -977,7 +984,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         fill.opacity = alpha;
     }
     if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
-        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint), before.get("strokeColor"));
+<        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint), before.get("strokeColor"));
         appearance.set_stroke(kept);
     }
     if let Some(alpha) = alpha("strokeColor")
@@ -1025,6 +1032,17 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         let align_corners = props.get("dashAlignment").and_then(Json::as_str) == Some("corners");
         stroke.dash = (!pattern.is_empty()).then_some(Dash { pattern, offset, align_corners });
     }
+}
+
+/// Whether both paints are the pattern `name`: the same pattern a move folded a matrix into.
+fn same_pattern(paint: &Paint, was: Option<&Paint>) -> bool {
+    fn name<'a>(paint: &'a Paint) -> Option<&'a str> {
+        match paint {
+            Paint::Pattern { pattern, .. } => Some(pattern.as_str()),
+            _ => None,
+        }
+    }
+    name(paint).is_some() && name(paint) == was.and_then(name)
 }
 
 /// The paint of a Paper.js colour `now`, when it isn't the one of `before`, the colour it was read
@@ -1385,7 +1403,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
     let mut node = match class {
         "Path" | "CompoundPath" => {
             let mut node = Node::path(id, path_data(json, None)?, Appearance::basic(Paint::None, Paint::None, 1.0));
-            apply(&mut node, json, &Json::Null)?;
+            apply(&mut node, json, &Json::Null, true)?;
             node
         }
         "Shape" => {
@@ -1395,7 +1413,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
                 *shape = Some(Box::new(live));
             }
             let mut appearance = (*node.appearance).clone();
-            apply_style(&mut appearance, props, &Json::Null);
+            apply_style(&mut appearance, props, &Json::Null, false);
             node.appearance = appearance.into();
             node
         }

@@ -46,7 +46,13 @@ fn catch_up<E: Engine>(s: &Session, runtime: &mut Runtime<E>, scope: &Scope<E::H
 
 /// Runs `script` on the session's document and applies what it changed, as the app does.
 fn run<E: Engine>(s: &mut Session, script: &str) -> Vec<String> {
+    run_with_pattern_tiles::<E>(s, script, true)
+}
+
+/// Runs `script` as above, with the app's Transform Pattern Tiles preference `transform_pattern_tiles`.
+fn run_with_pattern_tiles<E: Engine>(s: &mut Session, script: &str, transform_pattern_tiles: bool) -> Vec<String> {
     let mut runtime = Runtime::<E>::with_documents().unwrap();
+    runtime.set_transform_pattern_tiles(transform_pattern_tiles);
     let scope = runtime.create_scope(400.0, 300.0).unwrap();
     catch_up(s, &mut runtime, &scope);
     runtime.execute(&scope, script).unwrap();
@@ -1095,6 +1101,26 @@ fn writes_patterns<E: Engine>() {
     assert_eq!((new.tile, new.art[0].geometric_bounds().unwrap()), (Rect::new(0.0, 0.0, 5.0, 5.0), Rect::new(0.0, 0.0, 5.0, 5.0)));
     assert!(new.size_tile_to_art, "without a size, its tile follows its art, as in Paper.js");
     assert!(s.active().unwrap().doc.swatch_name_taken("New Pattern"), "it gets a swatch");
+}
+
+/// Moving art a script moves takes its pattern's tiles with it only when Transform Pattern Tiles
+/// is on; with it off, the art moves and the tiles stay in the document.
+fn moving_art_leaves_pattern_tiles_behind_when_the_preference_is_off<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    run_with_pattern_tiles::<E>(&mut s, "project.activeLayer.firstChild.position += [100, 0]", false);
+    assert_eq!(node(&s, a).geometric_bounds().unwrap().x0, 110.0, "the art moved");
+    assert_eq!(
+        node(&s, a).appearance.fill_paint(),
+        Paint::Pattern { pattern: "Tiles".into(), xf: Affine::IDENTITY },
+        "its tiles stayed in the document"
+    );
+    run_with_pattern_tiles::<E>(&mut s, "project.activeLayer.lastChild.position += [100, 0]", true);
+    assert_eq!(
+        node(&s, b).appearance.fill_paint(),
+        Paint::Pattern { pattern: "Tiles".into(), xf: Affine::translate((103.0, 0.0)) },
+        "with the preference on, the move takes the tiles with the art, as in `writes_patterns`"
+    );
 }
 
 /// What a script changes in a pattern goes back to it: its art in pattern space, where the tile
@@ -2474,6 +2500,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_patterns() {
                 super::writes_patterns::<$engine>();
+            }
+
+            #[test]
+            fn moving_art_leaves_pattern_tiles_behind_when_the_preference_is_off() {
+                super::moving_art_leaves_pattern_tiles_behind_when_the_preference_is_off::<$engine>();
             }
 
             #[test]
