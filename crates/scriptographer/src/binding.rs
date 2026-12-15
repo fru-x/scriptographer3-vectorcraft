@@ -181,10 +181,11 @@ pub trait Documents<E: Engine> {
     /// the project reads: what the script changed itself is never reloaded.
     ///
     /// The objects the patch left out (`skipped`: a drag in progress changed them, and wins) load
-    /// again from the document, so the script goes on from what the drag made of them. When the
-    /// document changed in other ways too since the project last caught up with it (`behind`: the
-    /// patch was applied later), everything that changed loads again, and so do the new
-    /// definitions, which a failed patch didn't make.
+    /// again from the document, so the script goes on from what the drag made of them, and so do
+    /// the definitions and the layer order it reports left out (`skippedPatterns`,
+    /// `skippedSymbols`, `skippedLayers`). When the document changed in other ways too since the
+    /// project last caught up with it (`behind`: the patch was applied later), everything that
+    /// changed loads again, and so do the new definitions, which a failed patch didn't make.
     fn apply_ids(&mut self, patch: Patch<E::Handle>, result: &Json, doc: Arc<Document>, selection: Selection, behind: bool) -> Result<(), Error>;
 
     /// Makes artboard `index` of the active document its project's `activeArtboard`.
@@ -433,6 +434,14 @@ impl<E: Engine> Documents<E> for Runtime<E> {
                     if let Some(last) = reload.flags.last_mut() {
                         *last |= changed;
                     }
+                }
+            }
+            // What the patch left out by name loads again too: the definitions it skipped and
+            // the layer order, as `Columns::of_changes` names them for the `behind` branch.
+            reload.layers = result["skippedLayers"].as_bool() == Some(true);
+            for (field, kind) in [("skippedPatterns", "pattern"), ("skippedSymbols", "symbol")] {
+                for name in result[field].as_array().into_iter().flatten().filter_map(Json::as_str) {
+                    reload.definitions.push(format!("{kind}/{name}"));
                 }
             }
         }
