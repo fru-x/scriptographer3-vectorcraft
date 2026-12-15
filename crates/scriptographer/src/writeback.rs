@@ -77,7 +77,8 @@ fn compound_owner<H: Clone + 'static>(call: &mut dyn Call<H>, change: &Change<H>
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
 /// when they change nothing. `others` are the other open documents: an item that arrives from
-/// one of them unchanged goes in as it was there ([`News::kept_moved_art`]).
+/// one of them unchanged, or a clone of an item in this document unchanged, goes in as it was
+/// there ([`News::kept_moved_art`]).
 pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
@@ -99,7 +100,8 @@ pub(crate) fn patch<H: Clone + 'static>(
         new: HashMap::new(),
         order: Vec::new(),
         images: Vec::new(),
-        others: others.to_vec(),
+        // This document too, first: a clone in it is an item unchanged from one of its own nodes.
+        others: std::iter::once(doc.clone()).chain(others.iter().cloned()).collect(),
         candidates: None,
     };
     let mut parents = Vec::new();
@@ -435,7 +437,7 @@ struct News<H> {
     order: Vec<Json>,
     /// The images the new and changed rasters show.
     images: Vec<ImageBlob>,
-    /// The other open documents, whose nodes a new item may have come from.
+    /// The open documents, this one first, whose nodes a new item may have come from.
     others: Vec<Arc<Document>>,
     /// Those documents' nodes as Paper.js shows them, built on first use: the JSON, the index
     /// into `others` and the node's id there.
@@ -468,8 +470,8 @@ impl<H: Clone + 'static> News<H> {
                 return Ok(None);
             }
         };
-        // An item that came from another document and that the script didn't change goes in as
-        // it was there, with what Paper.js can't show in it:
+        // An item that came from another document, or is a clone in this one, and that the script
+        // didn't change goes in as it was there, with what Paper.js can't show in it:
         if let Some(kept) = self.kept_moved_art(&node) {
             node = kept;
         }
@@ -507,9 +509,9 @@ impl<H: Clone + 'static> News<H> {
         Ok(Some(k))
     }
 
-    /// The node `new` as it was in another open document, when the script didn't change it on
-    /// its way: the one node among the other documents' that is, as Paper.js shows both
-    /// ([`same_art`]), so what Paper.js can't show in it — more fills and strokes, a live
+    /// The node `new` as it was in another open document, or in this one, when the script didn't
+    /// change it on its way: the one node among the open documents' that is, as Paper.js shows
+    /// both ([`same_art`]), so what Paper.js can't show in it — more fills and strokes, a live
     /// shape — stays. `None` when it is text, which goes back by its story, when Paper.js has
     /// no shape for it, or when no node or more than one matches.
     fn kept_moved_art(&mut self, new: &Node) -> Option<Node> {

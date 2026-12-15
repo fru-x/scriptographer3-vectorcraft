@@ -1885,6 +1885,35 @@ fn an_item_moved_to_another_document_keeps_its_extra_fill<E: Engine>() {
     assert_eq!((bounds.x0, bounds.y0, bounds.width(), bounds.height()), (50.0, 10.0, 30.0, 20.0), "where it was: {b:?}");
 }
 
+/// An item a script clones in its own document and doesn't touch since keeps what Paper.js can't
+/// show of it: the extra fill under its own, and its live shape. The clone goes in as its original
+/// was, where exactly one object in the document shows as Paper.js has the clone.
+fn an_item_cloned_in_its_own_document_keeps_its_extra_fill<E: Engine>() {
+    let (mut s, _a, b) = document();
+    let (red, blue) = (Paint::solid(Color::rgb(1.0, 0.0, 0.0)), Paint::solid(Color::rgb(0.0, 0.0, 1.0)));
+    fill(&mut s, b, red.clone());
+    let mut doctored = node(&s, b);
+    let mut appearance = (*doctored.appearance).clone();
+    appearance.items.insert(0, vectorcraft_doc::AppearanceItem::Fill(vectorcraft_doc::FillLayer::new(blue.clone())));
+    doctored.appearance = appearance.into();
+    s.execute("document.patch", &json!({ "replace": [doctored] })).unwrap();
+    let fills = |n: &Node| {
+        n.appearance
+            .items
+            .iter()
+            .filter_map(|item| if let vectorcraft_doc::AppearanceItem::Fill(f) = item { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&node(&s, b)), [blue.clone(), red.clone()], "the rectangle was doctored with an extra fill under its own");
+    run::<E>(&mut s, "project.activeLayer.lastChild.clone()");
+    let children = s.active().unwrap().doc.layers[0].children().unwrap().clone();
+    assert_eq!(children.len(), 3, "the clone is in the layer");
+    let clone = children.last().unwrap();
+    assert_ne!(clone.id, b, "the clone is a new object");
+    assert_eq!(fills(clone), [blue, red], "the clone keeps the extra fill under its own");
+    assert!(clone.live_shape().is_some(), "and keeps its live shape");
+}
+
 /// A raster a script makes of an image from the web goes in once the image has loaded, in a later
 /// turn, as it arrives after the turn the raster is made in.
 fn rasters_go_in_once_their_images_load<E: Engine>() {
@@ -2694,6 +2723,11 @@ macro_rules! engine_tests {
             #[test]
             fn an_item_moved_to_another_document_keeps_its_extra_fill() {
                 super::an_item_moved_to_another_document_keeps_its_extra_fill::<$engine>();
+            }
+
+            #[test]
+            fn an_item_cloned_in_its_own_document_keeps_its_extra_fill() {
+                super::an_item_cloned_in_its_own_document_keeps_its_extra_fill::<$engine>();
             }
 
             #[test]
