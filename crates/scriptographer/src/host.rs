@@ -8,12 +8,13 @@
 //! their matrix, and their boxes are in their own space.
 //! Records come without boxes: Paper.js asks for an item's ([`boxes`]) once it needs them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule, PathData, Rect};
 use serde_json::{Map, Value, json};
-use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, Paint};
+use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{
     AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, SymbolBoxes, TextKind, TextObject,
@@ -642,17 +643,26 @@ fn layer_color(paint: &Paint, opacity: f32, bounds: Option<Rect>) -> Option<Valu
 }
 
 /// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, placed where it is or
-/// fitted to `bounds`, or a pattern, its definition by key and its matrix the paint's. Freeform
-/// gradients have no Paper.js form.
+/// fitted to `bounds`, or a pattern, its definition by key and its matrix the paint's. A freeform
+/// gradient has no Paper.js form of its own, so it reads as a linear gradient from the stops of its
+/// points (from its own stops when it has none); with fewer than two stops to read from it stays no
+/// colour, as a Paper.js gradient needs at least two stops.
 pub(crate) fn color(paint: &Paint, bounds: Option<Rect>) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, 1.0)),
-        Paint::Gradient(g) if g.gradient.kind != GradientKind::Freeform => {
+        Paint::Gradient(g) => {
             let geom = match g.geom {
                 Some(geom) => geom,
                 None => GradientGeom::fit(g.gradient.kind, bounds?, g.angle),
             };
-            let stops: Vec<Value> = g.gradient.stops.iter().map(|s| json!([solid(s.color, s.opacity), s.offset])).collect();
+            let stops: Cow<'_, [GradientStop]> = match (&g.gradient.kind, &g.freeform) {
+                (GradientKind::Freeform, Some(freeform)) if !freeform.points.is_empty() => Cow::Owned(freeform.stops()),
+                _ => Cow::Borrowed(g.gradient.stops.as_slice()),
+            };
+            if stops.len() < 2 && g.gradient.kind == GradientKind::Freeform {
+                return None;
+            }
+            let stops: Vec<Value> = stops.iter().map(|s| json!([solid(s.color, s.opacity), s.offset])).collect();
             let point = |p: craft_geom::Point| json!([p.x, p.y]);
             Some(json!([
                 "gradient",

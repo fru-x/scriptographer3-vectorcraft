@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
-use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_color::{Color, Freeform, FreeformPoint, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
 use vectorcraft_engine::Session;
@@ -937,6 +937,31 @@ fn reads_gradients<E: Engine>() {
             "rgb(255,0,0) 0, rgba(0,0,255,0.5) 1",
         ]
     );
+}
+
+/// A freeform gradient reads as a linear gradient colour from its points' colours, and a script
+/// that only reads it leaves the freeform gradient in the document as it was.
+fn freeform_gradient_reads_as_a_gradient_colour<E: Engine>() {
+    let (mut s, a, _) = document();
+    let mut paint = gradient(GradientKind::Freeform, None);
+    if let Paint::Gradient(g) = &mut paint {
+        g.set_freeform(Freeform {
+            points: vec![
+                FreeformPoint::new(Point::new(15.0, 15.0), Color::rgb(1.0, 0.0, 0.0)),
+                FreeformPoint { opacity: 0.5, ..FreeformPoint::new(Point::new(35.0, 25.0), Color::rgb(0.0, 0.0, 1.0)) },
+            ],
+            ..Default::default()
+        });
+    }
+    fill(&mut s, a, paint.clone());
+    let output = run::<E>(
+        &mut s,
+        "var color = project.activeLayer.firstChild.fillColor\n\
+         console.log(color.type, color.gradient.radial, color.origin, color.destination)\n\
+         console.log(color.gradient.stops.map(function(stop) { return stop.color.toCSS() + ' ' + stop.offset }).join(', '))",
+    );
+    assert_eq!(output, ["gradient false { x: 10, y: 20 } { x: 40, y: 20 }", "rgb(255,0,0) 0, rgba(0,0,255,0.5) 1",]);
+    assert_eq!(node(&s, a).appearance.fill_paint(), paint, "a script that only read it leaves the freeform gradient as it was");
 }
 
 /// What Paper.js can't show stays while a script leaves a gradient alone: a gradient that fits its
@@ -2180,6 +2205,11 @@ macro_rules! engine_tests {
             #[test]
             fn reads_gradients() {
                 super::reads_gradients::<$engine>();
+            }
+
+            #[test]
+            fn freeform_gradient_reads_as_a_gradient_colour() {
+                super::freeform_gradient_reads_as_a_gradient_colour::<$engine>();
             }
 
             #[test]
