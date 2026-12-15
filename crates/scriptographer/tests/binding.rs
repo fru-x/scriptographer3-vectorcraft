@@ -1099,6 +1099,41 @@ fn changed_patterns_reload<E: Engine>() {
     assert_eq!(runtime.take_output(), ["true { width: 50, height: 25 }"]);
 }
 
+/// What `document.patch` leaves out because it changed since the script's copy — the pattern
+/// "Tiles" here, reported as `skippedPatterns` — reloads in the script's project when the patch
+/// is answered without `behind` (applied beneath an interaction), so the script goes on from
+/// what the user made of it, not from what it wrote.
+fn skipped_patterns_reload<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let base = s.active().unwrap().doc.clone();
+    let st = s.active().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    runtime.bind(&scope, st.uid, base, st.selection.clone()).unwrap();
+    runtime.execute(&scope, "globalThis.tiles = project.activeLayer.firstChild.fillColor.pattern\ntiles.item.firstChild.fillColor = 'red'").unwrap();
+    // Meanwhile, the user makes the tile's art blue:
+    let mut art = (*s.active().unwrap().doc.pattern("Tiles").unwrap().art[0]).clone();
+    let mut appearance = (*art.appearance).clone();
+    appearance.set_fill(Paint::solid(Color::rgb(0.0, 0.0, 1.0)));
+    art.appearance = appearance.into();
+    s.execute("document.patch", &json!({"patterns": [{"name": "Tiles", "art": [art]}]})).unwrap();
+    let patch = runtime.take_patches().unwrap().remove(0);
+    let mut params = patch.params.clone();
+    params["keep"] = json!({"patterns": ["Tiles"]});
+    let result = s.execute("document.patch", &params).unwrap();
+    assert_eq!(result["skippedPatterns"], json!(["Tiles"]));
+    assert_eq!(
+        s.active().unwrap().doc.pattern("Tiles").unwrap().art[0].appearance.fill_paint(),
+        Paint::solid(Color::rgb(0.0, 0.0, 1.0)),
+        "the user's blue stays"
+    );
+    let st = s.active().unwrap();
+    runtime.apply_ids(patch, &result, st.doc.clone(), st.selection.clone(), false).unwrap();
+    runtime.execute(&scope, "console.log(tiles.item.firstChild.fillColor.toCSS())").unwrap();
+    assert_eq!(runtime.take_output(), ["rgb(0,0,255)"], "and the script reads it");
+}
+
 /// The symbol "Box" made of `a`, which becomes its instance, and a second instance at 200, 150.
 fn symbols(s: &mut Session, a: NodeId) -> (NodeId, NodeId) {
     let id = |v: serde_json::Value| NodeId(v["id"].as_u64().unwrap());
@@ -2215,6 +2250,11 @@ macro_rules! engine_tests {
             #[test]
             fn changed_patterns_reload() {
                 super::changed_patterns_reload::<$engine>();
+            }
+
+            #[test]
+            fn skipped_patterns_reload() {
+                super::skipped_patterns_reload::<$engine>();
             }
 
             #[test]
