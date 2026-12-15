@@ -1036,7 +1036,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
 
 /// Whether both paints are the pattern `name`: the same pattern a move folded a matrix into.
 fn same_pattern(paint: &Paint, was: Option<&Paint>) -> bool {
-    fn name<'a>(paint: &'a Paint) -> Option<&'a str> {
+    fn name(paint: &Paint) -> Option<&str> {
         match paint {
             Paint::Pattern { pattern, .. } => Some(pattern.as_str()),
             _ => None,
