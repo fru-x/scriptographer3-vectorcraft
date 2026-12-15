@@ -2119,6 +2119,33 @@ fn copies_take_their_symbols_along_and_host_items_stay<E: Engine>() {
     assert!(matches!(copies.as_slice(), [copy] if matches!(&copy.kind, NodeKind::SymbolInstance { symbol, .. } if symbol == "Box")), "{copies:?}");
 }
 
+/// A blend a script clones in its own document arrives as a blend: Paper.js accepts the clone in
+/// the same project even though it has no class for a blend, so write-back pairs the new
+/// `HostItem` with the blend it was cloned from, where exactly one object like it matches it in
+/// the attributes Paper.js shows.
+fn a_blend_cloned_in_its_own_document_arrives_as_a_blend<E: Engine>() {
+    let (mut s, a, b) = document();
+    let blend = NodeId(s.execute("object.blend.make", &json!({ "ids": [a.0, b.0], "steps": 2 })).unwrap()["id"].as_u64().unwrap());
+    let children = |s: &Session| s.active().unwrap().doc.layers[0].children().unwrap().clone();
+    let blends = |s: &Session| children(s).iter().filter(|n| matches!(n.kind, NodeKind::Blend { .. })).cloned().collect::<Vec<_>>();
+    let (original, before) = (node(&s, blend), blends(&s).len());
+    assert_eq!(before, 1, "the blend alone of its kind is in the layer");
+    run::<E>(&mut s, &format!("project.getItemByKey({}).clone()", blend.0));
+    let blends = blends(&s);
+    assert_eq!(blends.len(), before + 1, "the clone arrived as a second blend");
+    let clone = blends.iter().find(|n| n.id != blend).expect("the clone");
+    assert_eq!(clone.geometric_bounds(), original.geometric_bounds(), "the clone is where the blend is");
+    match (&original.kind, &clone.kind) {
+        (NodeKind::Blend { children: keys, spec }, NodeKind::Blend { children: copied, spec: copied_spec }) => {
+            assert_eq!(spec, copied_spec, "the clone keeps the blend's steps and spacing");
+            assert_eq!(copied.len(), keys.len(), "and its key objects");
+            let bounds = |keys: &[Arc<Node>]| keys.iter().map(|k| k.geometric_bounds()).collect::<Vec<_>>();
+            assert_eq!(bounds(copied), bounds(keys), "the keys where they were");
+        }
+        _ => panic!("blends"),
+    }
+}
+
 /// A class handler hears every project's switch, the first `activate` of a document's new project
 /// too, which comes before a script can know that project.
 fn every_switch_reaches_the_project_class<E: Engine>() {
@@ -2743,6 +2770,11 @@ macro_rules! engine_tests {
             #[test]
             fn copies_take_their_symbols_along_and_host_items_stay() {
                 super::copies_take_their_symbols_along_and_host_items_stay::<$engine>();
+            }
+
+            #[test]
+            fn a_blend_cloned_in_its_own_document_arrives_as_a_blend() {
+                super::a_blend_cloned_in_its_own_document_arrives_as_a_blend::<$engine>();
             }
 
             #[test]

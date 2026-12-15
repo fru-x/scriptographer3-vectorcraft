@@ -459,16 +459,21 @@ impl<H: Clone + 'static> News<H> {
         // The rest of the script's changes go in without it, and it stays out from now on:
         let (container, mut node) = match container_node(call, item, &mut self.images) {
             Ok(made) => made,
-            Err(e) => {
-                call.set(item, UNWRITTEN, &Value::Bool(true))?;
-                hold_unwritten(call, item)?;
-                let class = call.get(item, "className")?;
-                let class = call.to_string(&class)?;
-                let reason = e.to_string();
-                let reason = reason.lines().next().unwrap_or_default();
-                call.host()?.borrow_mut().print(format!("The new {class} isn't in the document: {reason}"));
-                return Ok(None);
-            }
+            Err(e) => match self.kept_host_art(call, item)? {
+                // A clone of a blend or mesh in its own document: Paper.js has no class for it
+                // and accepts the clone, so it goes in as the object it was cloned from:
+                Some(kept) => (false, kept),
+                None => {
+                    call.set(item, UNWRITTEN, &Value::Bool(true))?;
+                    hold_unwritten(call, item)?;
+                    let class = call.get(item, "className")?;
+                    let class = call.to_string(&class)?;
+                    let reason = e.to_string();
+                    let reason = reason.lines().next().unwrap_or_default();
+                    call.host()?.borrow_mut().print(format!("The new {class} isn't in the document: {reason}"));
+                    return Ok(None);
+                }
+            },
         };
         // An item that came from another document, or is a clone in this one, and that the script
         // didn't change goes in as it was there, with what Paper.js can't show in it:
@@ -543,6 +548,69 @@ impl<H: Clone + 'static> News<H> {
         let (index, id) = found?;
         self.others.get(index)?.node(id).cloned()
     }
+
+    /// The node `item` was cloned from, as it was in an open document, when `item` is a new
+    /// `HostItem` (a blend, a mesh…: what Paper.js has no class for) the script didn't change
+    /// since: the one node among them Paper.js shows with the same attributes ([`same_host_attrs`])
+    /// and an identity matrix, as every host item in a document has. A clone carries no box in
+    /// Paper.js, so the attributes are all that can tell such objects apart: with none or more
+    /// than one like it, there is nothing to pair it with.
+    fn kept_host_art(&mut self, call: &mut dyn Call<H>, item: &H) -> Result<Option<Node>, Error> {
+        if !matches!(call.get(item, "className")?, Value::String(class) if class == "HostItem") {
+            return Ok(None);
+        }
+        let matrix = crate::handle(call.get(item, "matrix")?, "matrix")?;
+        let mut values = [0.0; 6];
+        for (value, key) in values.iter_mut().zip(["a", "b", "c", "d", "tx", "ty"]) {
+            *value = number(call.get(&matrix, key)?);
+        }
+        if !is_same_affine(&Affine::new(values), &Affine::IDENTITY) {
+            return Ok(None);
+        }
+        let shown = attributes(call, item)?;
+        let visible = matches!(call.get(item, "visible")?, Value::Bool(true));
+        let locked = matches!(call.get(item, "locked")?, Value::Bool(true));
+        let mut origins = Vec::new();
+        for (index, doc) in self.others.iter().enumerate() {
+            doc.walk(|candidate| {
+                let json = item_json(candidate, &Default::default());
+                let Some(props) = json.get(1).and_then(Json::as_object) else { return };
+                if json.get(0).and_then(Json::as_str) == Some("HostItem")
+                    && candidate.visible == visible
+                    && candidate.locked == locked
+                    && same_host_attrs(&shown, props)
+                {
+                    origins.push((index, candidate.id));
+                }
+            });
+        }
+        let [(index, id)] = origins.as_slice() else { return Ok(None) };
+        let Some(mut kept) = self.others.get(*index).and_then(|doc| doc.node(*id)).cloned() else {
+            return Ok(None);
+        };
+        kept.name = match call.get(item, "name")? {
+            Value::String(name) if !name.is_empty() => Some(name),
+            _ => None,
+        };
+        kept.visible = visible;
+        kept.locked = locked;
+        Ok(Some(kept))
+    }
+}
+
+/// Are the attributes of a new host item, as [`attributes`] reads them live, the ones Paper.js
+/// shows of a node in a document (`before`, its host JSON's properties)? What each side leaves
+/// out is its default: full opacity, a normal blend mode, and no text wrap, effects or data.
+fn same_host_attrs(shown: &Map<String, Json>, before: &Map<String, Json>) -> bool {
+    let opacity = |props: &Map<String, Json>| props.get("opacity").and_then(Json::as_f64).filter(|n| n.is_finite()).unwrap_or(1.0);
+    let mode = |props: &Map<String, Json>| props.get("blendMode").and_then(Json::as_str).unwrap_or("normal").to_owned();
+    let wrap = |props: &Map<String, Json>| props.get("textWrap").cloned().unwrap_or(Json::Null);
+    let list = |props: &Map<String, Json>, key: &str| props.get(key).cloned().unwrap_or_else(|| if key == "data" { json!({}) } else { json!([]) });
+    (opacity(shown) - opacity(before)).abs() <= 1e-4 * opacity(shown).abs().max(1.0)
+        && mode(shown) == mode(before)
+        && is_close(&wrap(shown), &wrap(before))
+        && is_close(&list(shown, "effects"), &list(before, "effects"))
+        && is_close(&list(shown, "data"), &list(before, "data"))
 }
 
 /// The node of the new `item`, without its children, and whether it's a container, whose children
