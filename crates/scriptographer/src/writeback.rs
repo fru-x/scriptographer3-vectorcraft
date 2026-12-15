@@ -1253,7 +1253,7 @@ fn gradient(json: &Json) -> Option<GradientPaint> {
 
 /// A Paper.js solid colour and its alpha: `[r, g, b, alpha?]` or `['gray', g, alpha?]`,
 /// `['rgb', …]`, `['hsb', …]`, `['hsl', …]`.
-fn color(json: &Json) -> Option<(Color, f32)> {
+pub(crate) fn color(json: &Json) -> Option<(Color, f32)> {
     let (kind, values) = color_list(json)?;
     let v = |i: usize| values.get(i).and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
     let alpha = |i: usize| values.get(i).map_or(1.0, |_| v(i));

@@ -12,7 +12,7 @@ use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{AppearanceItem, FillLayer, ImageBlob, ImageObject, LinkInfo, LiveShape, Node, NodeId, NodeKind, StrokeAlign};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
-use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
+use vectorcraft_scriptographer::{DocumentFile, Documents, Effects, Engine, OpenDocument, Runtime, Scope};
 
 /// Sends `params` as `document.patch` of the active document as it is now, as the app does.
 fn apply_patch(s: &mut Session, params: &Value) -> vectorcraft_engine::Result<Value> {
@@ -1804,6 +1804,43 @@ fn script_effects_keep_what_they_drew<E: Engine>() {
     assert_eq!(effects[1].id, "path.offsetPath");
 }
 
+/// A script effect's colour parameter reaches its `onApply()` as a colour Paper.js can set as a
+/// fill, whether it is the default (a hex string, or a Paper.js `Color`), a stored hex string or
+/// a stored colour object: the art's fill after the assignment is the colour drawn.
+fn script_effect_colours_reach_on_apply<E: Engine>() {
+    let (mut s, a, b) = document();
+    let st = s.active().unwrap();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "new Effect({ type: 'tintdefault', label: 'Tint', parameters: { tint: { type: 'color', value: '#ff0000' } }, onApply: function(event) { event.art.fillColor = this.parameters.tint; console.log('default', event.art.fillColor.red, event.art.fillColor.green, event.art.fillColor.blue); return event.art; } })\n\
+             new Effect({ type: 'tintpaper', label: 'Tint', parameters: { tint: { type: 'color', value: new Color(0, 1, 0) } }, onApply: function(event) { event.art.fillColor = this.parameters.tint; console.log('paper', event.art.fillColor.red, event.art.fillColor.green, event.art.fillColor.blue); return event.art; } })",
+        )
+        .unwrap();
+    let give = |s: &mut Session, id: NodeId, effect: &str, params: serde_json::Value| {
+        let mut object = s.execute("document.node", &json!({ "id": id.0 })).unwrap();
+        object["appearance"]["effects"] = json!([{ "id": effect, "params": params, "visible": true }]);
+        apply_patch(s, &json!({ "replace": [object] })).unwrap();
+    };
+    // Neither object has a stored tint: each draws with its effect's default.
+    give(&mut s, a, "script.tintdefault", json!({}));
+    give(&mut s, b, "script.tintpaper", json!({}));
+    let st = s.active().unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    assert!(runtime.effect_outputs(&scope).unwrap().is_some(), "the effects draw with their defaults");
+    assert_eq!(runtime.take_output(), ["default 1 0 0", "paper 0 1 0"]);
+    // Stored values, as a hex string and as a colour object: still colours Paper.js can set.
+    give(&mut s, a, "script.tintdefault", json!({ "tint": "#0000ff" }));
+    give(&mut s, b, "script.tintpaper", json!({ "tint": { "model": "rgb", "r": 1, "g": 0, "b": 0 } }));
+    let st = s.active().unwrap();
+    runtime.bind(&scope, st.uid, st.doc.clone(), st.selection.clone()).unwrap();
+    assert!(runtime.effect_outputs(&scope).unwrap().is_some(), "the effects draw again with their stored colours");
+    assert_eq!(runtime.take_output(), ["default 0 0 1", "paper 1 0 0"]);
+}
+
 /// Groups' effects go back too, which Paper.js doesn't export with their content.
 fn writes_effects_of_groups<E: Engine>() {
     let (mut s, a, b) = document();
@@ -2615,6 +2652,11 @@ macro_rules! engine_tests {
             #[test]
             fn script_effects_keep_what_they_drew() {
                 super::script_effects_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn script_effect_colours_reach_on_apply() {
+                super::script_effect_colours_reach_on_apply::<$engine>();
             }
 
             #[test]
