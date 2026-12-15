@@ -38,6 +38,11 @@ pub(crate) struct Bound<H> {
     /// applied.
     artboards: Option<Vec<Artboard>>,
     written: Option<Vec<Artboard>>,
+    /// The ids `document.patch` gave the artboards a script added, by the id the script's
+    /// `Artboard` objects were made with: the user (or their undo history) already had that id
+    /// when the patch went in, so the patch gave the artboard another, and a held object goes
+    /// on naming it by its own ([`Bound::alias`]).
+    remapped: BTreeMap<u32, u32>,
 }
 
 impl<H> Bound<H> {
@@ -66,6 +71,19 @@ impl<H> Bound<H> {
         let artboards = self.artboards();
         let id = self.artboard.0.filter(|id| artboards.iter().any(|a| a.id == *id));
         id.or(artboards.first().map(|a| a.id))
+    }
+
+    /// The other id of artboard `id`, where a patch renamed a script's artboard and another
+    /// artboard has the id it was made with: the two trade names, so this goes both ways —
+    /// from the document's id to the script's, as `get` and `getActive` give them, and back,
+    /// as `set`, `remove` and `setActive` receive them from the script's objects. An id no
+    /// patch renamed is its own. The pairs never share an id: a made id is above every id
+    /// given out before it, and the assigned one above every id then in the document.
+    fn alias(&self, id: u32) -> u32 {
+        if let Some(&assigned) = self.remapped.get(&id) {
+            return assigned;
+        }
+        self.remapped.iter().find(|&(_, &assigned)| assigned == id).map(|(&made, _)| made).unwrap_or(id)
     }
 }
 
@@ -438,8 +456,34 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         }
         (bound.doc, bound.selection) = (doc, selection);
         // The document has the artboards the patch wrote, and those changed since are still to go:
-        if bound.artboards == bound.written.take() {
+        let written = bound.written.take();
+        if bound.artboards.as_deref() == written.as_deref() {
             bound.artboards = None;
+        }
+        // The artboards the patch added as new, by the ids the script made them with, in the
+        // order it wrote them: where the document already had that id, the patch gave another
+        // instead, and what still names the made one follows to the assigned id. `result`
+        // names the assigned ids in that order ([`Bound::alias`], [`Bound::remapped`]).
+        if let Some(written) = written.as_deref() {
+            let based: BTreeSet<u32> = patch.base.artboards.iter().map(|a| a.id).collect();
+            let made = written.iter().filter(|a| !based.contains(&a.id));
+            for (artboard, assigned) in made.zip(result["artboards"].as_array().into_iter().flatten()) {
+                let Some(assigned) = assigned.as_u64().and_then(|id| u32::try_from(id).ok()) else {
+                    continue;
+                };
+                if assigned == artboard.id {
+                    continue;
+                }
+                bound.remapped.insert(artboard.id, assigned);
+                if let Some(artboards) = &mut bound.artboards {
+                    for changed in artboards.iter_mut().filter(|a| a.id == artboard.id) {
+                        changed.id = assigned;
+                    }
+                }
+                if bound.artboard.0 == Some(artboard.id) {
+                    bound.artboard.0 = Some(assigned);
+                }
+            }
         }
         let project = bound.project.clone();
         // What the effects drew of objects the patch left out isn't in the document: they draw again.
@@ -599,6 +643,7 @@ fn add_project<E: Engine>(
             artboard: (None, false),
             artboards: None,
             written: None,
+            remapped: BTreeMap::new(),
         });
         call.set(&project, "host", &Value::Js(host))?;
         call.set(&project, "trackChanges", &Value::Bool(true))?;
@@ -727,39 +772,43 @@ fn artboard_natives<E: Engine>(engine: &mut E) -> Result<Vec<(&'static str, E::H
     natives.into_iter().map(|(name, f)| Ok((name, engine.function(name, f)?))).collect()
 }
 
-/// `get(project)`: the artboards as JSON, `[{ id, name, bounds: { x, y, width, height }, locked }]`.
+/// `get(project)`: the artboards as JSON, `[{ id, name, bounds: { x, y, width, height }, locked }]`,
+/// the ids as the script's objects name them ([`Bound::alias`]).
 fn get_artboards<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let artboards = with_artboards(call, args, |bound| {
         let list = bound.artboards().iter().map(|a| {
             let r = a.rect;
-            json!({ "id": a.id, "name": a.name, "bounds": { "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }, "locked": a.locked })
+            let bounds = json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() });
+            json!({ "id": bound.alias(a.id), "name": a.name, "bounds": bounds, "locked": a.locked })
         });
         Ok(Json::Array(list.collect()))
     })?;
     Ok(Value::String(artboards.to_string()))
 }
 
-/// `getActive(project)`: the active artboard's id.
+/// `getActive(project)`: the active artboard's id, as the script's objects name it.
 fn get_active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
-    let id = with_artboards(call, args, |bound| Ok(bound.active_artboard()))?;
+    let id = with_artboards(call, args, |bound| Ok(bound.active_artboard().map(|id| bound.alias(id))))?;
     Ok(id.map_or(Value::Null, |id| Value::Number(id.into())))
 }
 
-/// `setActive(project, id)`.
+/// `setActive(project, id)`: `id` as the script's objects name it ([`Bound::alias`]).
 fn set_active_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = artboard_id(args)?;
     with_artboards(call, args, |bound| {
+        let id = bound.alias(id);
         bound.artboard_index(id)?;
         bound.artboard = (Some(id), true);
         Ok(Value::Undefined)
     })
 }
 
-/// `set(project, id, json)`: the artboard's `{ name }` (`''`: its default name) or `{ bounds }`.
+/// `set(project, id, json)`: the artboard's `{ name }` (`''`: its default name) or `{ bounds }`,
+/// `id` as the script's objects name it ([`Bound::alias`]).
 fn set_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let (id, props) = (artboard_id(args)?, artboard_props(args.get(2))?);
     with_artboards(call, args, |bound| {
-        let index = bound.artboard_index(id)?;
+        let index = bound.artboard_index(bound.alias(id))?;
         let artboard = &mut bound.artboards_mut()[index];
         if let Some(name) = props.name {
             artboard.name = artboard_name(name, index);
@@ -786,11 +835,11 @@ fn add_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, ar
     })
 }
 
-/// `remove(project, id)`.
+/// `remove(project, id)`: `id` as the script's objects name it ([`Bound::alias`]).
 fn remove_artboard<H: Clone + 'static>(call: &mut dyn Call<H>, _this: &Value<H>, args: &[Value<H>]) -> Result<Value<H>, Error> {
     let id = artboard_id(args)?;
     with_artboards(call, args, |bound| {
-        let index = bound.artboard_index(id)?;
+        let index = bound.artboard_index(bound.alias(id))?;
         bound.artboards_mut().remove(index);
         Ok(Value::Undefined)
     })

@@ -601,6 +601,52 @@ fn scripts_add_change_and_remove_artboards<E: Engine>() {
     assert_eq!(s.execute("document.json", &json!({})).unwrap(), before, "one undo step undoes the script");
 }
 
+/// An artboard a script adds while the user adds one taking its id: the patch gives the
+/// script's another id, and the `Artboard` the script holds goes on reading its own (and
+/// writing to it), not the user's.
+fn an_added_artboard_stays_the_scripts_when_the_user_takes_its_id<E: Engine>() {
+    let (mut s, _, _) = document();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    catch_up(&s, &mut runtime, &scope);
+    let apply = |s: &mut Session, runtime: &mut Runtime<E>| {
+        for patch in runtime.take_patches().unwrap() {
+            let result = s.execute("document.patch", &patch.params).unwrap();
+            let st = s.active().unwrap();
+            runtime.apply_ids(patch, &result, st.doc.clone(), st.selection.clone(), false).unwrap();
+        }
+    };
+    runtime
+        .execute(
+            &scope,
+            "globalThis.added = project.addArtboard({ name: 'Mine', bounds: [0, 400, 50, 50] })\n\
+             project.activeArtboard = added\n\
+             console.log(added.name, added.index, project.activeArtboard.name)",
+        )
+        .unwrap();
+    assert_eq!(runtime.take_output(), ["Mine 1 Mine"]);
+    // Meanwhile, the user adds one, taking the id the script's was made with:
+    s.execute("artboard.new", &json!({"x": 500, "y": 0, "width": 200, "height": 100, "name": "Yours"})).unwrap();
+    apply(&mut s, &mut runtime);
+    assert_eq!(
+        artboards(&s),
+        [("Artboard 1".into(), [0.0, 0.0, 400.0, 300.0]), ("Yours".into(), [500.0, 0.0, 200.0, 100.0]), ("Mine".into(), [0.0, 400.0, 50.0, 50.0])]
+    );
+    runtime
+        .execute(
+            &scope,
+            "console.log(added.name, added.index, added.bounds.y, project.activeArtboard.name)\n\
+             console.log(project.artboards.map(a => a.name).join())",
+        )
+        .unwrap();
+    assert_eq!(runtime.take_output(), ["Mine 2 400 Mine", "Artboard 1,Yours,Mine"]);
+    // Writing through the held object hits the script's artboard, not the user's:
+    runtime.execute(&scope, "added.name = 'Mine2'").unwrap();
+    apply(&mut s, &mut runtime);
+    assert_eq!(artboards(&s)[1], ("Yours".into(), [500.0, 0.0, 200.0, 100.0]));
+    assert_eq!(artboards(&s)[2], ("Mine2".into(), [0.0, 400.0, 50.0, 50.0]));
+}
+
 /// Changes taken again before the app applied their patch, as on the web, go back once.
 fn artboard_changes_go_back_once<E: Engine>() {
     let (mut s, _, _) = document();
@@ -2470,6 +2516,11 @@ macro_rules! engine_tests {
             #[test]
             fn scripts_add_change_and_remove_artboards() {
                 super::scripts_add_change_and_remove_artboards::<$engine>();
+            }
+
+            #[test]
+            fn an_added_artboard_stays_the_scripts_when_the_user_takes_its_id() {
+                super::an_added_artboard_stays_the_scripts_when_the_user_takes_its_id::<$engine>();
             }
 
             #[test]
