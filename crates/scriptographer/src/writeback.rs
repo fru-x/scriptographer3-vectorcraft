@@ -270,7 +270,7 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
             let node = new_node(&json)?;
             let art = match doc.symbols.iter().find(|symbol| symbol.name == name) {
                 Some(symbol) if tree_json(&symbol.art).is_none() => kept_root_art(&symbol.art, &node).unwrap_or(node),
-                Some(symbol) => kept_art(&symbol.art, &node),
+                Some(symbol) => kept_art(&symbol.art, node),
                 None => node,
             };
             symbols.push(json!({ "name": name, "art": node_json(&art)? }));
@@ -284,25 +284,13 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
                 _ => vec![json],
             };
             let old: &[Arc<Node>] = existing.map_or(&[], |pattern| &pattern.art);
-            let mut new_pieces = Vec::with_capacity(pieces.len());
+            let mut new = Vec::with_capacity(pieces.len());
             for json in &pieces {
                 let mut node = new_node(json)?;
                 node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
-                new_pieces.push(node);
+                new.push(Arc::new(node));
             }
-            // The tile's pieces as one group, as a symbol's art is one node, so both go through
-            // the same keeping of what the script left as it was:
-            let old_group = Node::group(NodeId(0), old.to_vec());
-            let new_group = Node::group(NodeId(0), new_pieces.into_iter().map(Arc::new).collect());
-            let kept = kept_art(&old_group, &new_group);
-            let pieces = [&kept, &new_group]
-                .into_iter()
-                .find_map(|group| match &group.kind {
-                    NodeKind::Group { children, .. } => Some(children.as_slice()),
-                    _ => None,
-                })
-                .unwrap_or(&[]);
-            let art = pieces.iter().map(|piece| node_json(piece)).collect::<Result<Vec<_>, Error>>()?;
+            let art = kept_pieces(old, new).iter().map(|piece| node_json(piece)).collect::<Result<Vec<_>, Error>>()?;
             let mut entry = written_tiling(call, definition, existing, origin)?;
             entry.insert("name".into(), json!(name));
             entry.insert("art".into(), json!(art));
@@ -322,37 +310,33 @@ fn same_art(old: &Node, new: &Node) -> bool {
     }
 }
 
-/// `new`, as Paper.js has the art, with what it left as it was put back as the document had it:
-/// the art itself when it is the same, and inside a group whose shown children still line up
-/// one by one, each child by the same rule — the children Paper.js has no class for among them,
-/// which the script neither saw nor changed. Anything else is the new art as it is.
-fn kept_art(old: &Node, new: &Node) -> Node {
-    if same_art(old, new) {
+/// `new`, as Paper.js has the art, with what the script left as it was put back as the document had
+/// it: the art itself, or in a group the pieces it holds.
+fn kept_art(old: &Node, mut new: Node) -> Node {
+    if same_art(old, &new) {
         return old.clone();
     }
-    let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &new.kind) else {
-        return new.clone();
-    };
-    let shown: Vec<usize> = old_children.iter().enumerate().filter_map(|(index, child)| tree_json(child).is_some().then_some(index)).collect();
-    if shown.len() != new_children.len() {
-        return new.clone();
+    if let (NodeKind::Group { children: old, .. }, NodeKind::Group { children: new, .. }) = (&old.kind, &mut new.kind) {
+        *new = kept_pieces(old, std::mem::take(new));
     }
-    let mut children = Vec::with_capacity(old_children.len());
-    let mut new_at = 0;
-    for (index, child) in old_children.iter().enumerate() {
-        match (shown.get(new_at), new_children.get(new_at)) {
-            (Some(&shown_at), Some(new_child)) if shown_at == index => {
-                children.push(Arc::new(kept_art(child, new_child)));
-                new_at += 1;
-            }
-            _ => children.push(child.clone()),
-        }
+    new
+}
+
+/// The pieces `new` of a tile or a group with what the script left as it was put back, and with the
+/// pieces of `old` Paper.js has no class for, which it never saw, at their place. Only while the
+/// others line up one by one: with pieces added or removed, all of them are the new ones.
+fn kept_pieces(old: &[Arc<Node>], new: Vec<Arc<Node>>) -> Vec<Arc<Node>> {
+    let is_shown = |piece: &Arc<Node>| tree_json(piece).is_some();
+    if old.iter().filter(|piece| is_shown(piece)).count() != new.len() {
+        return new;
     }
-    let mut kept = new.clone();
-    if let NodeKind::Group { children: kept_children, .. } = &mut kept.kind {
-        *kept_children = children;
-    }
-    kept
+    let mut new = new.into_iter();
+    old.iter()
+        .map(|piece| match is_shown(piece).then(|| new.next()).flatten() {
+            Some(new) => Arc::new(kept_art(piece, Arc::unwrap_or_clone(new))),
+            None => piece.clone(),
+        })
+        .collect()
 }
 
 /// The root art `old`, which Paper.js has no class for (an image, a blend, a mesh), under the
