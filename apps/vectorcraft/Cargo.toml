@@ -162,6 +162,7 @@ vectorcraft-eps = { workspace = true, features = ["work-count"] }
 vectorcraft-freehand = { workspace = true, features = ["synth"] }
 vectorcraft-pdf = { workspace = true, features = ["read-count"] }
 vectorcraft-plugins = { workspace = true, features = ["test-steady"] }
+vectorcraft-scriptographer = { workspace = true }
 vectorcraft-text = { workspace = true, features = ["default", "test-fonts"] }
 vectorcraft-tools = { workspace = true, features = ["testing"] }
 
