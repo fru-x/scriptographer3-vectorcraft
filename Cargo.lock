@@ -9102,6 +9102,7 @@ dependencies = [
  "vectorcraft-pdf",
  "vectorcraft-plugins",
  "vectorcraft-render",
+ "vectorcraft-scriptographer",
  "vectorcraft-text",
  "vectorcraft-tools",
  "vectorcraft-ui-egui",
