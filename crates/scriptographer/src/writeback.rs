@@ -667,7 +667,7 @@ fn replaced<H: Clone + 'static>(
                         *shape = Some(Box::new(live));
                     }
                     let mut appearance = (*node.appearance).clone();
-                    apply_style(&mut appearance, &props, &before[1]);
+                    apply_style(&mut appearance, &props, &before[1], None);
                     node.appearance = appearance.into();
                     apply_attributes(&mut node, &props, &before[1]);
                 }
@@ -809,6 +809,10 @@ pub fn apply(node: &mut Node, json: &Json, before: &Json) -> Result<(), Error> {
     let props = json.get(1).and_then(Json::as_object).ok_or_else(|| Error::Script("not an item's JSON".into()))?;
     let before_props = before.get(1).cloned().unwrap_or(Json::Null);
     let path = path_data(json, node.path_data())?;
+    // The transform the script applied to the path itself (a move, scale or rotation), if the
+    // geometry before and after differ by exactly one: a gradient Paper.js moved along with the
+    // path has only been carried, not changed (see `moved_freeform`).
+    let moved = path_data(before, None).ok().and_then(|was| moved_affine(&was, &path));
     // A live shape whose geometry a script changed is a plain path, as after any path edit. The
     // points it didn't move stay exactly as they were:
     match &mut node.kind {
@@ -827,7 +831,7 @@ pub fn apply(node: &mut Node, json: &Json, before: &Json) -> Result<(), Error> {
         *rule = fill_rule(&json[1]);
     }
     let mut appearance = (*node.appearance).clone();
-    apply_style(&mut appearance, props, &before_props);
+    apply_style(&mut appearance, props, &before_props, moved);
     node.appearance = appearance.into();
     apply_attributes(node, props, &before_props);
     Ok(())
@@ -883,8 +887,9 @@ fn apply_attributes(node: &mut Node, props: &Map<String, Json>, before: &Json) {
     }
 }
 
-/// The top fill and stroke and their order, where they differ from `before`.
-fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json) {
+/// The top fill and stroke and their order, where they differ from `before`. `moved` is the
+/// transform the script applied to the path itself, when there is one (see `moved_affine`).
+fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json, moved: Option<Affine>) {
     let changed = |key: &str| {
         let now = props.get(key).unwrap_or(&Json::Null);
         (now != before.get(key).unwrap_or(&Json::Null)).then_some(now)
@@ -892,7 +897,9 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
     let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
     if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
-        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint));
+        let served = before.get("fillColor").and_then(paint);
+        let kept = moved_freeform(&fill, appearance.fill().map(|f| &f.paint), served.as_ref(), moved)
+            .unwrap_or_else(|| kept_paint(fill, appearance.fill().map(|f| &f.paint)));
         appearance.set_fill(kept);
     }
     if let Some(alpha) = alpha("fillColor")
@@ -901,7 +908,9 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         fill.opacity = alpha;
     }
     if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
-        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint));
+        let served = before.get("strokeColor").and_then(paint);
+        let kept = moved_freeform(&stroke, appearance.stroke().map(|s| &s.paint), served.as_ref(), moved)
+            .unwrap_or_else(|| kept_paint(stroke, appearance.stroke().map(|s| &s.paint)));
         appearance.set_stroke(kept);
     }
     if let Some(alpha) = alpha("strokeColor")
@@ -998,6 +1007,96 @@ pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>) -> Paint {
         }
         (paint, _) => paint,
     }
+}
+
+/// Are `a` and `b` the same point, but for the precision of Paper.js's JSON?
+fn same_point(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= 1e-6 * a.x.abs().max(b.x.abs()).max(1.0) && (a.y - b.y).abs() <= 1e-6 * a.y.abs().max(b.y.abs()).max(1.0)
+}
+
+/// The one affine taking every anchor and handle of `before` to `now`'s, when the two paths have
+/// the same structure and every point moved by that one transform (a script moved, scaled or
+/// rotated the item). `None` where they differ by more than a transform, or where the points
+/// don't determine one.
+fn moved_affine(before: &PathData, now: &PathData) -> Option<Affine> {
+    if before.subpaths.len() != now.subpaths.len()
+        || before.subpaths.iter().zip(&now.subpaths).any(|(a, b)| a.closed != b.closed || a.anchors.len() != b.anchors.len())
+    {
+        return None;
+    }
+    let pairs: Vec<(Point, Point)> = before
+        .subpaths
+        .iter()
+        .zip(&now.subpaths)
+        .flat_map(|(a, b)| a.anchors.iter().zip(&b.anchors))
+        .flat_map(|(a, b)| [(a.p, b.p), (a.h_in, b.h_in), (a.h_out, b.h_out)])
+        .collect();
+    let (p0, q0) = pairs.first().copied()?;
+    // Two vectors from `p0` that are no two the same line, and where their images went:
+    let mut basis = None;
+    for (i, (p, q)) in pairs.iter().enumerate().skip(1) {
+        let u = *p - p0;
+        let u2 = *q - q0;
+        if u.hypot2() < 1e-18 {
+            continue;
+        }
+        for (r, s) in pairs.iter().skip(i + 1) {
+            let v = *r - p0;
+            let det = u.x * v.y - u.y * v.x;
+            if det.abs() > 1e-12 * u.hypot() * v.hypot() {
+                basis = Some((u, v, u2, *s - q0, det));
+                break;
+            }
+        }
+        if basis.is_some() {
+            break;
+        }
+    }
+    let (u, v, u2, v2, det) = basis?;
+    let (a, b, c, d) =
+        ((u2.x * v.y - v2.x * u.y) / det, (u2.y * v.y - v2.y * u.y) / det, (-u2.x * v.x + v2.x * u.x) / det, (-u2.y * v.x + v2.y * u.x) / det);
+    let affine = Affine::new([a, b, c, d, q0.x - (a * p0.x + c * p0.y), q0.y - (b * p0.x + d * p0.y)]);
+    if ![a, b, c, d].iter().all(|n| n.is_finite()) || a * d - b * c == 0.0 {
+        return None;
+    }
+    pairs.iter().all(|(p, q)| same_point(affine * *p, *q)).then_some(affine)
+}
+
+/// Are `a` and `b` the same stops (offset, colour and opacity, beyond Paper.js's precision)?
+fn same_stops(a: &[GradientStop], b: &[GradientStop]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            (x.offset - y.offset).abs() <= 1e-3
+                && (x.opacity - y.opacity).abs() <= 1e-3
+                && is_close(&serde_json::to_value(x.color).unwrap_or_default(), &serde_json::to_value(y.color).unwrap_or_default())
+        })
+}
+
+/// `was` (a freeform gradient) carried by `moved`, when `now` is only the linear gradient it was
+/// read as (`served`) with that same transform applied to its placement and its stops untouched:
+/// a script moved, scaled or rotated the item and Paper.js carried the gradient along (its
+/// aspect and highlight paint nothing in a linear gradient, so they don't count). `None` where
+/// the script really changed the gradient (its stops, or a placement the path's transform
+/// doesn't explain), so `now` is written as it is.
+fn moved_freeform(now: &Paint, was: Option<&Paint>, served: Option<&Paint>, moved: Option<Affine>) -> Option<Paint> {
+    let (Paint::Gradient(new), Some(Paint::Gradient(old)), Some(Paint::Gradient(served)), Some(moved)) = (now, was, served, moved) else {
+        return None;
+    };
+    if old.gradient.kind != GradientKind::Freeform || new.gradient.kind != GradientKind::Linear || served.gradient.kind != GradientKind::Linear {
+        return None;
+    }
+    if !same_stops(&new.gradient.stops, &served.gradient.stops) {
+        return None;
+    }
+    let (Some(geom), Some(want)) = (&new.geom, &served.geom) else {
+        return None;
+    };
+    if !same_point(geom.start, moved * want.start) || !same_point(geom.end, moved * want.end) {
+        return None;
+    }
+    let mut kept = (**old).clone();
+    kept.transform(moved);
+    Some(Paint::Gradient(Box::new(kept)))
 }
 
 /// The subpaths of `path` over the paths of a compound path, `children`, as many to each as it
@@ -1306,7 +1405,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
                 *shape = Some(Box::new(live));
             }
             let mut appearance = (*node.appearance).clone();
-            apply_style(&mut appearance, props, &Json::Null);
+            apply_style(&mut appearance, props, &Json::Null, None);
             node.appearance = appearance.into();
             node
         }

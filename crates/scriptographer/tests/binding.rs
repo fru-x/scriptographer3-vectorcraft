@@ -964,6 +964,80 @@ fn freeform_gradient_reads_as_a_gradient_colour<E: Engine>() {
     assert_eq!(node(&s, a).appearance.fill_paint(), paint, "a script that only read it leaves the freeform gradient as it was");
 }
 
+/// A freeform gradient a script moves, scales or rotates with its path stays freeform, with its
+/// points moved along; one whose stops or origin the script changes comes back as the linear
+/// gradient it was read as.
+fn moving_scaling_and_rotating_a_freeform_path_keeps_its_gradient<E: Engine>() {
+    let (mut s, a, b) = document();
+    let mut rectangle =
+        |x| NodeId(s.execute("shape.rectangle", &json!({"x": x, "y": 10, "width": 30, "height": 20})).unwrap()["id"].as_u64().unwrap());
+    let (c, d, e) = (rectangle(90.0), rectangle(130.0), rectangle(170.0));
+    let fill_freeform = |s: &mut Session, id: NodeId, x: f64| {
+        let mut paint = gradient(GradientKind::Freeform, None);
+        if let Paint::Gradient(g) = &mut paint {
+            g.set_freeform(Freeform {
+                points: vec![
+                    FreeformPoint::new(Point::new(x + 5.0, 15.0), Color::rgb(1.0, 0.0, 0.0)),
+                    FreeformPoint { opacity: 0.5, ..FreeformPoint::new(Point::new(x + 25.0, 25.0), Color::rgb(0.0, 0.0, 1.0)) },
+                ],
+                ..Default::default()
+            });
+        }
+        fill(s, id, paint);
+    };
+    fill_freeform(&mut s, a, 10.0);
+    fill_freeform(&mut s, b, 50.0);
+    fill_freeform(&mut s, c, 90.0);
+    fill_freeform(&mut s, d, 130.0);
+    fill_freeform(&mut s, e, 170.0);
+    run::<E>(
+        &mut s,
+        &format!(
+            "project.getItemByKey({}).position += [100, 0]\n\
+             project.getItemByKey({}).scale(2)\n\
+             project.getItemByKey({}).rotate(90)\n\
+             project.getItemByKey({}).fillColor.gradient.stops[0].color = new Color(0, 1, 0)\n\
+             project.getItemByKey({}).fillColor.origin = [175, 20]",
+            a.0, b.0, c.0, d.0, e.0
+        ),
+    );
+    let gradient_of = |s: &Session, id: NodeId| match node(s, id).appearance.fill_paint() {
+        Paint::Gradient(g) => *g,
+        p => panic!("a gradient fill, got {p:?}"),
+    };
+    let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
+    let at = |p: Point, x: f64, y: f64| near(p.x, x) && near(p.y, y);
+    // Moved by [100, 0]: the path and both points went along.
+    let moved = gradient_of(&s, a);
+    assert_eq!(moved.gradient.kind, GradientKind::Freeform, "a moved freeform gradient stays freeform");
+    let points = moved.freeform.as_ref().expect("the moved freeform points");
+    assert!(at(points.points[0].at, 115.0, 15.0) && at(points.points[1].at, 135.0, 25.0), "the points moved along: {:?}", points.points);
+    assert!(near(node(&s, a).geometric_bounds().unwrap().x0, 110.0), "the path moved");
+    // Scaled by 2 about its centre (65, 20): bounds and points doubled out from it.
+    let scaled = gradient_of(&s, b);
+    assert_eq!(scaled.gradient.kind, GradientKind::Freeform, "a scaled freeform gradient stays freeform");
+    let points = scaled.freeform.as_ref().expect("the scaled freeform points");
+    assert!(at(points.points[0].at, 45.0, 10.0) && at(points.points[1].at, 85.0, 30.0), "the points scaled along: {:?}", points.points);
+    let bounds = node(&s, b).geometric_bounds().unwrap();
+    assert!(near(bounds.x0, 35.0) && near(bounds.y0, 0.0) && near(bounds.x1, 95.0) && near(bounds.y1, 40.0), "the path scaled: {bounds:?}");
+    // Rotated by 90° about its centre (105, 20).
+    let rotated = gradient_of(&s, c);
+    assert_eq!(rotated.gradient.kind, GradientKind::Freeform, "a rotated freeform gradient stays freeform");
+    let points = rotated.freeform.as_ref().expect("the rotated freeform points");
+    assert!(at(points.points[0].at, 110.0, 10.0) && at(points.points[1].at, 100.0, 30.0), "the points rotated along: {:?}", points.points);
+    let bounds = node(&s, c).geometric_bounds().unwrap();
+    assert!(near(bounds.x0, 95.0) && near(bounds.y0, 5.0) && near(bounds.x1, 115.0) && near(bounds.y1, 35.0), "the path rotated: {bounds:?}");
+    // Really changed, not moved: a recoloured stop and a moved origin come back as the linear
+    // gradient they were read as.
+    let recoloured = gradient_of(&s, d);
+    assert_eq!(recoloured.gradient.kind, GradientKind::Linear, "a changed freeform gradient is written as the linear one");
+    assert!(recoloured.freeform.is_none(), "and its points are gone");
+    assert_eq!(recoloured.gradient.stops[0].color, Color::rgb(0.0, 1.0, 0.0), "with the colour the script set");
+    let shifted = gradient_of(&s, e);
+    assert_eq!(shifted.gradient.kind, GradientKind::Linear, "a shifted origin is a changed gradient, not a moved one");
+    assert!(at(shifted.geom.expect("the placed linear gradient").start, 175.0, 20.0), "at the origin the script set");
+}
+
 /// What Paper.js can't show stays while a script leaves a gradient alone: a gradient that fits its
 /// object still fits it, and keeps its midpoints.
 fn untouched_gradients_stay<E: Engine>() {
@@ -2210,6 +2284,11 @@ macro_rules! engine_tests {
             #[test]
             fn freeform_gradient_reads_as_a_gradient_colour() {
                 super::freeform_gradient_reads_as_a_gradient_colour::<$engine>();
+            }
+
+            #[test]
+            fn moving_scaling_and_rotating_a_freeform_path_keeps_its_gradient() {
+                super::moving_scaling_and_rotating_a_freeform_path_keeps_its_gradient::<$engine>();
             }
 
             #[test]
