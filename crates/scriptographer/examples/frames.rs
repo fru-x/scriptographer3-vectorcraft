@@ -56,6 +56,7 @@ impl App {
             formats: json!([]).into(),
             artboard: 0,
             style: current_style(&s.paint.fill, &s.paint.stroke, s.paint.stroke_width, &s.new_type_style().fill),
+            transform_pattern_tiles: s.prefs.transform_pattern_tiles,
             view: None,
             layer: None,
             work,

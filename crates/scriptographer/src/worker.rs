@@ -146,6 +146,9 @@ struct Script<E: Engine> {
     /// The app's style, as last set as each document's project's current style: set again only
     /// when the app's changes, so a style the script sets itself stays until then.
     styles: Vec<(u64, Json)>,
+    /// The app's Transform Pattern Tiles preference, as last set in Paper.js's settings: set
+    /// again only when it changes, so a setting the script sets itself stays until then.
+    transform_pattern_tiles: Option<bool>,
     /// What its draw handlers drew after its last work, for its `Done`.
     overlay: Option<Overlay>,
     /// The window's view and the document's current layer its last work started from, which its
@@ -159,7 +162,15 @@ impl<E: Engine> Script<E> {
         let mut runtime = Runtime::<E>::with_documents()?;
         runtime.set_script(setup)?;
         let scope = runtime.create_scope(size.0, size.1)?;
-        Ok(Self { runtime, scope, pending: Default::default(), styles: Vec::new(), overlay: None, window: (None, None) })
+        Ok(Self {
+            runtime,
+            scope,
+            pending: Default::default(),
+            styles: Vec::new(),
+            transform_pattern_tiles: None,
+            overlay: None,
+            window: (None, None),
+        })
     }
 
     fn handle(&mut self, request: Request) -> Vec<Reply> {
@@ -214,7 +225,12 @@ impl<E: Engine> Script<E> {
             return vec![self.done(Some(e.to_string()))];
         }
         self.runtime.set_artboard(artboard);
-        self.runtime.set_transform_pattern_tiles(transform_pattern_tiles);
+        if self.transform_pattern_tiles != Some(transform_pattern_tiles) {
+            if let Err(e) = self.runtime.set_transform_pattern_tiles(&self.scope, transform_pattern_tiles) {
+                return vec![self.done(Some(e.to_string()))];
+            }
+            self.transform_pattern_tiles = Some(transform_pattern_tiles);
+        }
         if let Err(e) = self.runtime.set_window(&self.scope, view.as_ref(), layer) {
             return vec![self.done(Some(e.to_string()))];
         }

@@ -22,9 +22,6 @@ pub(crate) struct Binding<H> {
     active: Option<u64>,
     functions: Option<H>,
     size: Option<H>,
-    /// Whether a pattern's tiles move with the art a script moves, as the app's Transform Pattern
-    /// Tiles preference gives it; until the app sets it, they do, as they always have.
-    transform_pattern_tiles: bool,
 }
 
 /// A document and the project that reads from it: its `uid` (`DocState::uid` in the app), and its
@@ -91,7 +88,7 @@ pub struct DocumentFile {
 
 impl<H> Default for Binding<H> {
     fn default() -> Self {
-        Self { documents: Vec::new(), active: None, functions: None, size: None, transform_pattern_tiles: true }
+        Self { documents: Vec::new(), active: None, functions: None, size: None }
     }
 }
 
@@ -194,10 +191,11 @@ pub trait Documents<E: Engine> {
     /// Makes artboard `index` of the active document its project's `activeArtboard`.
     fn set_artboard(&mut self, index: usize);
 
-    /// Whether a pattern's tiles move with the art a script moves: the app's Transform Pattern
-    /// Tiles preference, as it sends it with each run. Off, a script that moves patterned art
-    /// leaves the tiles in the document.
-    fn set_transform_pattern_tiles(&mut self, follow: bool);
+    /// Whether a pattern's tiles move with the art a script moves, as Paper.js's own default
+    /// (`paper.settings.transform.patterns` on `scope`): the app's Transform Pattern Tiles
+    /// preference, as it sends it with each run. Off, Paper.js leaves the tiles in the
+    /// document for everything that moves an item; an explicit `patterns` option still wins.
+    fn set_transform_pattern_tiles(&mut self, scope: &Scope<E::Handle>, follow: bool) -> Result<(), Error>;
 
     /// The artboard the script made the active document's `activeArtboard` since the app last set
     /// it ([`Documents::set_artboard`]), by its id: the app's to make active.
@@ -372,7 +370,6 @@ impl<E: Engine> Documents<E> for Runtime<E> {
             documents.collect::<Vec<_>>()
         };
         let active = state(&self.host().borrow())?.binding.active;
-        let transform_pattern_tiles = state(&self.host().borrow())?.binding.transform_pattern_tiles;
         documents.sort_by_key(|(uid, ..)| Some(*uid) != active);
         // Not borrowed while the write-back calls into the script, which may need the host.
         self.engine().with_call(|call| {
@@ -393,7 +390,7 @@ impl<E: Engine> Documents<E> for Runtime<E> {
                         _ => definitions.push(object(call, &entry, "definition")?),
                     }
                 }
-                patches.extend(writeback::patch(call, uid, &doc, list, &definitions, artboards, transform_pattern_tiles)?);
+                patches.extend(writeback::patch(call, uid, &doc, list, &definitions, artboards)?);
             }
             Ok(patches)
         })
@@ -497,11 +494,13 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         bound.artboard.1.then(|| bound.active_artboard()).flatten()
     }
 
-    fn set_transform_pattern_tiles(&mut self, follow: bool) {
-        let mut host = self.host().borrow_mut();
-        if let Ok(state) = state_mut(&mut host) {
-            state.binding.transform_pattern_tiles = follow;
-        }
+    fn set_transform_pattern_tiles(&mut self, scope: &Scope<E::Handle>, follow: bool) -> Result<(), Error> {
+        self.engine().with_call(|call| {
+            let settings = object(call, scope.handle(), "settings")?;
+            let transform = object(call, &settings, "transform")?;
+            call.set(&transform, "patterns", &Value::Bool(follow))?;
+            Ok(())
+        })
     }
 
     fn set_window(&mut self, scope: &Scope<E::Handle>, view: Option<&crate::overlay::View>, layer: Option<NodeId>) -> Result<(), Error> {
