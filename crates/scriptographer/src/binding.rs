@@ -191,6 +191,12 @@ pub trait Documents<E: Engine> {
     /// Makes artboard `index` of the active document its project's `activeArtboard`.
     fn set_artboard(&mut self, index: usize);
 
+    /// Whether a pattern's tiles move with the art a script moves, as Paper.js's own default
+    /// (`paper.settings.transform.patterns` on `scope`): the app's Transform Pattern Tiles
+    /// preference, as it sends it with each run. Off, Paper.js leaves the tiles in the
+    /// document for everything that moves an item; an explicit `patterns` option still wins.
+    fn set_transform_pattern_tiles(&mut self, scope: &Scope<E::Handle>, follow: bool) -> Result<(), Error>;
+
     /// The artboard the script made the active document's `activeArtboard` since the app last set
     /// it ([`Documents::set_artboard`]), by its id: the app's to make active.
     fn chosen_artboard(&self) -> Option<u32>;
@@ -486,6 +492,15 @@ impl<E: Engine> Documents<E> for Runtime<E> {
         let host = self.host().borrow();
         let bound = state(&host).ok()?.binding.active()?;
         bound.artboard.1.then(|| bound.active_artboard()).flatten()
+    }
+
+    fn set_transform_pattern_tiles(&mut self, scope: &Scope<E::Handle>, follow: bool) -> Result<(), Error> {
+        self.engine().with_call(|call| {
+            let settings = object(call, scope.handle(), "settings")?;
+            let transform = object(call, &settings, "transform")?;
+            call.set(&transform, "patterns", &Value::Bool(follow))?;
+            Ok(())
+        })
     }
 
     fn set_window(&mut self, scope: &Scope<E::Handle>, view: Option<&crate::overlay::View>, layer: Option<NodeId>) -> Result<(), Error> {

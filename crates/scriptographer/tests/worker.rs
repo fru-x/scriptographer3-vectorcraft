@@ -43,7 +43,17 @@ fn send_at(s: &Session, worker: &Worker, now: f64, work: Work) {
     // The styles the app gives scripts.
     let paint = &s.paint;
     let style = vectorcraft_scriptographer::host::current_style(&paint.fill, &paint.stroke, paint.stroke_width, &s.new_type_style().fill);
-    worker.send(Request::Run { uid: st.uid, documents: open_documents(s), formats: formats(), artboard: 0, style, view: None, layer: None, work });
+    worker.send(Request::Run {
+        uid: st.uid,
+        documents: open_documents(s),
+        formats: formats(),
+        artboard: 0,
+        style,
+        transform_pattern_tiles: s.prefs.transform_pattern_tiles,
+        view: None,
+        layer: None,
+        work,
+    });
 }
 
 /// The session's open documents, as the app sends them with each run.
@@ -506,6 +516,7 @@ fn scripts_see_and_change_the_window_and_the_current_layer() {
             formats: formats(),
             artboard: 0,
             style,
+            transform_pattern_tiles: s.prefs.transform_pattern_tiles,
             view: Some(view),
             layer: Some(current),
             work: Work::Execute(source.into()),
