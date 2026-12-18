@@ -930,7 +930,8 @@ fn send(app: &mut VectorcraftApp, script: &mut Running, work: Work, continues: b
         let formats = app.session.execute("document.formats", &json!({})).unwrap_or_default();
         Arc::new(vectorcraft_scriptographer::export_formats(&formats))
     });
-    script.worker.send(Request::Run { uid, documents, formats: formats.clone(), artboard, style, view, layer, work });
+    let transform_pattern_tiles = app.session.prefs.transform_pattern_tiles;
+    script.worker.send(Request::Run { uid, documents, formats: formats.clone(), artboard, style, transform_pattern_tiles, view, layer, work });
     Ok(())
 }
 
