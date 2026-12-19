@@ -9,7 +9,7 @@ use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
-use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind};
+use vectorcraft_doc::{LinkInfo, LiveShape, Node, NodeId, NodeKind, StrokeAlign};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::overlay::{Overlay, View};
 use vectorcraft_scriptographer::{DocumentFile, Documents, Engine, OpenDocument, Runtime, Scope};
@@ -168,6 +168,21 @@ fn writes_dashes<E: Engine>() {
     assert_eq!(dash(&s), Some((vec![4.0, 2.0], 1.0, false)));
     run::<E>(&mut s, "project.activeLayer.firstChild.dashArray = []");
     assert_eq!(dash(&s), None);
+}
+
+/// The stroke's alignment reads and writes as Paper.js's `strokeAlignment`.
+fn reads_and_writes_stroke_alignment<E: Engine>() {
+    let (mut s, a, _) = document();
+    let align = |s: &Session| node(s, a).appearance.stroke().unwrap().align;
+    let output = run::<E>(
+        &mut s,
+        "var path = project.activeLayer.firstChild\npath.strokeColor = 'black'\nconsole.log(path.strokeAlignment)\npath.strokeAlignment = 'inside'",
+    );
+    assert_eq!(output, ["center"]);
+    assert_eq!(align(&s), StrokeAlign::Inside);
+    let output = run::<E>(&mut s, "var path = project.activeLayer.firstChild\nconsole.log(path.strokeAlignment)\npath.strokeAlignment = 'outside'");
+    assert_eq!(output, ["inside"], "read back from the document");
+    assert_eq!(align(&s), StrokeAlign::Outside);
 }
 
 /// A path of several subpaths is a compound path to scripts, with all of them.
@@ -2437,6 +2452,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_dashes() {
                 super::writes_dashes::<$engine>();
+            }
+
+            #[test]
+            fn reads_and_writes_stroke_alignment() {
+                super::reads_and_writes_stroke_alignment::<$engine>();
             }
 
             #[test]
