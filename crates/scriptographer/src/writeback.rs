@@ -77,6 +77,54 @@ fn compound_owner<H: Clone + 'static>(call: &mut dyn Call<H>, change: &Change<H>
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
 /// when they change nothing.
+fn apply_clip_parents<H: Clone + 'static>(
+    call: &mut dyn Call<H>,
+    doc: &Document,
+    clip_parents: &[(NodeId, H)],
+    replaced_ids: &mut Vec<NodeId>,
+    parents: &mut Vec<(NodeId, H, bool)>,
+    replace: &mut Vec<Json>,
+    images: &mut Vec<ImageBlob>,
+) -> Result<(), Error> {
+    for (id, parent) in clip_parents {
+        if !replaced_ids.contains(id) {
+            let change = Change::read(call, parent.clone(), change::CONTENT, false)?;
+            replace.extend(replaced(call, doc, node(doc, *id)?, &change, images)?);
+            replaced_ids.push(*id);
+        }
+        if let Some(at) = parents.iter().position(|(p, _, _)| *p == *id) {
+            parents[at].2 = true;
+        } else {
+            parents.push((*id, parent.clone(), true));
+        }
+    }
+    Ok(())
+}
+
+/// Groups and layers clip by their first child, but Paper.js clips by any child marked with
+/// `clipMask`. Put such a child first in the script's container too, so the order we write below
+/// and the script's order agree; return the containers to write with `clip: true` and a new order.
+/// New items and changed ones both count: a script can mark a path it just made.
+fn clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, changes: &[Change<H>]) -> Result<Vec<(NodeId, H)>, Error> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for change in changes {
+        if matches!(change.class.as_str(), "Path" | "CompoundPath" | "Shape")
+            && matches!(call.get(&change.item, "clipMask")?, Value::Bool(true))
+            && number(call.get(&change.item, "index")?) != 0.0
+            && let Value::Js(parent) = call.get(&change.item, "parent")?
+            && let Value::Number(key) = call.get(&parent, "key")?
+        {
+            let id = NodeId(key as u64);
+            if seen.insert(id) {
+                method(call, &parent, "insertChild", &[Value::Number(0.0), Value::Js(change.item.clone())])?;
+                out.push((id, parent));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
@@ -93,6 +141,7 @@ pub(crate) fn patch<H: Clone + 'static>(
     let mut replace = Vec::new();
     let mut news = News { insert: Vec::new(), inserted: Vec::new(), new: HashMap::new(), order: Vec::new(), images: Vec::new() };
     let mut parents = Vec::new();
+    let clip_parents = clipping_parents(call, &changes)?;
     // A compound path's children are its geometry: a change of one, or of which it has, is the
     // compound's.
     let mut compounds = Vec::new();
@@ -159,6 +208,8 @@ pub(crate) fn patch<H: Clone + 'static>(
             }
         }
     }
+    // The parent's node writes `clip: true`, and its order list places the mask first.
+    apply_clip_parents(call, doc, &clip_parents, &mut replaced_ids, &mut parents, &mut replace, &mut news.images)?;
     let threads = threads(call, doc, &texts, &news)?;
     let mut reordered = Vec::new();
     for (id, item, is_reordered) in parents {
@@ -477,16 +528,25 @@ impl<H: Clone + 'static> News<H> {
         let children = object(call, item, "children")?;
         let count = number(call.get(&children, "length")?) as usize;
         let mut slots = Vec::new();
+        let mut mask = None;
         for i in 0..count {
             let child = object(call, &children, &i.to_string())?;
-            match call.get(&child, "key")? {
-                Value::Number(key) => slots.push(json!(key as u64)),
-                _ => {
-                    if let Some(added) = self.add(call, &child, json!({ "new": k }), None)? {
-                        slots.push(json!({ "new": added }));
-                    }
-                }
+            let slot = match call.get(&child, "key")? {
+                Value::Number(key) => json!(key as u64),
+                _ => match self.add(call, &child, json!({ "new": k }), None)? {
+                    Some(added) => json!({ "new": added }),
+                    None => continue,
+                },
+            };
+            // The document clips by its first child: put a mask Paper.js marked elsewhere first.
+            if mask.is_none() && matches!(call.get(&child, "clipMask")?, Value::Bool(true)) {
+                mask = Some(slot);
+            } else {
+                slots.push(slot);
             }
+        }
+        if let Some(mask) = mask {
+            slots.insert(0, mask);
         }
         if !slots.is_empty() {
             self.order.push(json!({ "parent": { "new": k }, "children": slots }));
@@ -812,7 +872,10 @@ fn replaced<H: Clone + 'static>(
     node.locked = matches!(call.get(&change.item, "locked")?, Value::Bool(true));
     match &mut node.kind {
         NodeKind::Path { clipping, guide, .. } => {
-            *clipping = matches!(call.get(&change.item, "clipMask")?, Value::Bool(true));
+            let json = export(call, &change.item)?;
+            let props = json.get(1).and_then(Json::as_object);
+            *clipping = props.and_then(|p| p.get("clipMask")).and_then(Json::as_bool).unwrap_or(false)
+                || props.and_then(|p| p.get("style")).and_then(Json::as_object).and_then(|s| s.get("clipMask")).and_then(Json::as_bool).unwrap_or(false);
             *guide = matches!(call.get(&change.item, "guide")?, Value::Bool(true));
         }
         NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = matches!(call.get(&change.item, "clipped")?, Value::Bool(true)),
@@ -1427,7 +1490,8 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
     node.locked = props.get("locked").and_then(Json::as_bool).unwrap_or(false);
     match &mut node.kind {
         NodeKind::Path { clipping, guide, .. } => {
-            *clipping = props.get("clipMask").and_then(Json::as_bool).unwrap_or(false);
+            *clipping = props.get("clipMask").and_then(Json::as_bool).unwrap_or(false)
+                || props.get("style").and_then(Json::as_object).and_then(|s| s.get("clipMask")).and_then(Json::as_bool).unwrap_or(false);
             *guide = props.get("guide").and_then(Json::as_bool).unwrap_or(false);
         }
         NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = is_clipped(props),
@@ -1436,9 +1500,17 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
     Ok(node)
 }
 
-/// Whether a group's or layer's JSON clips: Paper.js leaves `clipped` out, as its first child's
-/// `clipMask` says it.
+/// Whether a group's or layer's JSON clips: Paper.js leaves `clipped` out, and marks whichever
+/// child it clips by with `clipMask`, wherever that child sits.
 fn is_clipped(props: &Map<String, Json>) -> bool {
-    let first = props.get("children").and_then(Json::as_array).and_then(|children| children.first());
-    first.and_then(|child| child.get(1)?.get("clipMask")?.as_bool()).unwrap_or(false)
+    clipping_child(props).is_some()
+}
+
+/// The index of the child Paper.js marks as a group's or layer's clipping path.
+fn clipping_child(props: &Map<String, Json>) -> Option<usize> {
+    props
+        .get("children")
+        .and_then(Json::as_array)?
+        .iter()
+        .position(|child| child.get(1).and_then(|p| p.get("clipMask")).and_then(Json::as_bool) == Some(true))
 }
