@@ -77,6 +77,13 @@ fn reads_the_document<E: Engine>() {
     assert_eq!(output, [format!("2 {} {}", a.0, b.0), "Path 4 { x: 10, y: 10, width: 30, height: 20 }".to_string()]);
 }
 
+/// A regular expression literal is part of the script, not something it imports.
+fn runs_scripts_with_regular_expression_literals<E: Engine>() {
+    let (mut s, ..) = document();
+    let output = run::<E>(&mut s, "console.log('a-x-x'.replace(/x/g, 'y'))");
+    assert_eq!(output, ["a-y-y"]);
+}
+
 fn writes_changes_back_as_one_undo_step<E: Engine>() {
     let (mut s, a, b) = document();
     let before = s.execute("document.json", &json!({})).unwrap();
@@ -2193,6 +2200,11 @@ fn draw_selection_handlers_draw_the_selected_items<E: Engine>() {
 macro_rules! engine_tests {
     ($module:ident, $engine:ty) => {
         mod $module {
+            #[test]
+            fn runs_scripts_with_regular_expression_literals() {
+                super::runs_scripts_with_regular_expression_literals::<$engine>();
+            }
+
             #[test]
             fn later_changes_leave_nothing_running() {
                 super::later_changes_leave_nothing_running::<$engine>();
