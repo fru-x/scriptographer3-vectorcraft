@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{
-    AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, SymbolBoxes, TextKind, TextObject,
+    AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, StrokeAlign, SymbolBoxes, TextKind, TextObject,
 };
 
 use crate::effects::effect_json;
@@ -610,6 +610,14 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
             }),
         );
         props.insert("miterLimit".into(), json!(stroke.miter_limit));
+        props.insert(
+            "strokeAlignment".into(),
+            json!(match stroke.align {
+                StrokeAlign::Center => "center",
+                StrokeAlign::Inside => "inside",
+                StrokeAlign::Outside => "outside",
+            }),
+        );
         if let Some(dash) = &stroke.dash {
             props.insert("dashArray".into(), json!(dash.pattern));
             props.insert("dashOffset".into(), json!(dash.offset));

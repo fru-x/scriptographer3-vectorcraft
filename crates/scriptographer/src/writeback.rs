@@ -15,7 +15,8 @@ use serde_json::{Map, Value as Json, json};
 use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::{Overlap, PatternDef, TileType};
 use vectorcraft_doc::{
-    Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LinkInfo, LiveShape, Node, NodeId, NodeKind, Scaling, TextWrap,
+    Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LinkInfo, LiveShape, Node, NodeId, NodeKind, Scaling,
+    StrokeAlign, TextWrap,
 };
 
 use crate::binding::{Patch, node, number};
@@ -936,6 +937,13 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     }
     if let Some(limit) = changed("miterLimit").and_then(Json::as_f64) {
         stroke.miter_limit = limit.max(1.0);
+    }
+    if let Some(align) = changed("strokeAlignment").and_then(Json::as_str) {
+        stroke.align = match align {
+            "inside" => StrokeAlign::Inside,
+            "outside" => StrokeAlign::Outside,
+            _ => StrokeAlign::Center,
+        };
     }
     if changed("dashArray").is_some() || changed("dashOffset").is_some() || changed("dashAlignment").is_some() {
         let pattern: Vec<f64> = props
