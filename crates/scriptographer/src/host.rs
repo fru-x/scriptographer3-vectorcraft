@@ -650,21 +650,31 @@ fn layer_color(paint: &Paint, opacity: f32, bounds: Option<Rect>) -> Option<Valu
 }
 
 /// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, placed where it is or
-/// fitted to `bounds`, or a pattern, its definition by key and its matrix the paint's. Freeform
-/// gradients have no Paper.js form.
+/// fitted to `bounds`, or a pattern, its definition by key and its matrix the paint's. A freeform
+/// gradient is served as the linear gradient through its points' colours.
 pub(crate) fn color(paint: &Paint, bounds: Option<Rect>) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, 1.0)),
-        Paint::Gradient(g) if g.gradient.kind != GradientKind::Freeform => {
+        Paint::Gradient(g) => {
+            let freeform = g.gradient.kind == GradientKind::Freeform;
+            let stops = match g.freeform.as_ref().filter(|f| !f.points.is_empty()) {
+                Some(f) => f.stops(),
+                None => g.gradient.stops.clone(),
+            };
+            // Paper.js's Gradient needs at least two stops: a degenerate one has no colour there.
+            if stops.len() < 2 {
+                return None;
+            }
+            let kind = if freeform { GradientKind::Linear } else { g.gradient.kind };
             let geom = match g.geom {
                 Some(geom) => geom,
-                None => GradientGeom::fit(g.gradient.kind, bounds?, g.angle),
+                None => GradientGeom::fit(kind, bounds?, g.angle),
             };
-            let stops: Vec<Value> = g.gradient.stops.iter().map(|s| json!([solid(s.color, s.opacity), s.offset])).collect();
+            let stops: Vec<Value> = stops.iter().map(|s| json!([solid(s.color, s.opacity), s.offset])).collect();
             let point = |p: craft_geom::Point| json!([p.x, p.y]);
             Some(json!([
                 "gradient",
-                ["Gradient", stops, g.gradient.kind == GradientKind::Radial],
+                ["Gradient", stops, kind == GradientKind::Radial],
                 point(geom.start),
                 point(geom.end),
                 geom.focal.map(point),
