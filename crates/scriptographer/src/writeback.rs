@@ -119,7 +119,6 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
             continue;
         }
         let Value::Js(parent) = call.get(&change.item, "parent")? else { continue };
-        // Move the mask first in the script's container too, so a later write keeps it there.
         let parent_key = call.get(&parent, "key")?;
         if let Value::Number(key) = parent_key {
             // An existing container is written back below with `clip: true` and a new order.
@@ -132,8 +131,6 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
             call.get(&parent, "className")?,
             Value::String(class) if class == "Group" || class == "Layer"
         ) {
-            // A container the script just made goes in whole through `News::add`, which reads its
-            // children after the move.
             method(call, &parent, "insertChild", &[Value::Number(0.0), Value::Js(change.item.clone())])?;
         }
     }
