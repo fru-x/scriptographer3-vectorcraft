@@ -166,6 +166,78 @@ fn writes_guides_and_clip_masks<E: Engine>() {
     assert_eq!(is(&children[0]), (false, true));
 }
 
+/// A clip mask on a child that isn't first clips by that child in the document, and the script's
+/// layer puts it first too, so a later write of the order doesn't bring the old first child back.
+fn clip_mask_on_a_later_child_clips_by_it<E: Engine>() {
+    let (mut s, a, b) = document();
+    run::<E>(
+        &mut s,
+        "var mask = new Path({ segments: [[200, 10], [230, 10], [230, 30], [200, 30]], closed: true })\n\
+         mask.name = 'Mask'\n\
+         mask.clipMask = true",
+    );
+    let layer = |s: &Session| s.active().unwrap().doc.layers[0].clone();
+    let clipping = |n: &Node| match n.kind {
+        NodeKind::Path { clipping, .. } => clipping,
+        _ => false,
+    };
+    let children = layer(&s).children().unwrap().to_vec();
+    assert!(matches!(layer(&s).kind, NodeKind::Layer { clip: true, .. }), "the layer clips");
+    assert_eq!(children.len(), 3);
+    assert!(children[0].name.as_deref() == Some("Mask") && clipping(&children[0]), "the mask clips");
+    assert_eq!(children.iter().map(|c| c.id).collect::<Vec<_>>(), vec![children[0].id, a, b], "the other two keep their order");
+    assert!(!clipping(&children[1]) && !clipping(&children[2]));
+    // Only the marked child is a mask: `a` keeps its stroke, which `clipped = true` would clear.
+    assert_eq!(node(&s, a).appearance.stroke_paint(), Paint::solid(Color::BLACK), "the first child keeps its style");
+    // The next run reads the document back: the script's layer agrees on which child is first.
+    let output = run::<E>(&mut s, "console.log('script', project.activeLayer.firstChild.name, project.activeLayer.firstChild.index)");
+    assert_eq!(output, ["script Mask 0"]);
+    // A later insert rewrites the layer's order: it must not put the old first child back.
+    run::<E>(&mut s, "new Path({ segments: [[300, 10], [320, 10], [320, 30]], closed: true })");
+    let children = layer(&s).children().unwrap().to_vec();
+    assert_eq!(children[0].name.as_deref(), Some("Mask"), "the mask stays first");
+    assert_eq!(children[1].id, a);
+    assert_eq!(children[2].id, b);
+    // Moving the mark to another child moves the clip with it.
+    run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         layer.children[0].clipMask = false\n\
+         layer.children[1].clipMask = true",
+    );
+    let children = layer(&s).children().unwrap().to_vec();
+    assert_eq!(children[0].id, a, "the newly marked child is first");
+    assert!(clipping(&children[0]) && !clipping(&children[1]), "the old mask stops clipping");
+    assert!(matches!(layer(&s).kind, NodeKind::Layer { clip: true, .. }), "the layer still clips");
+    // A group the script makes: its mask, added last, goes first in the document and in the script.
+    run::<E>(
+        &mut s,
+        "var group = new Group({ children: [\n\
+             new Path({ segments: [[0, 0], [30, 0], [30, 30], [0, 30]], closed: true, fillColor: 'red' }),\n\
+             new Path({ segments: [[10, 10], [40, 10], [40, 40], [10, 40]], closed: true, fillColor: 'blue' })\n\
+         ]})\n\
+         var mask = new Path({ segments: [[200, 10], [230, 10], [230, 30], [200, 30]], closed: true })\n\
+         mask.name = 'Mask'\n\
+         mask.clipMask = true\n\
+         group.addChild(mask)",
+    );
+    let group = layer(&s).children().unwrap().last().unwrap().clone();
+    let children = group.children().unwrap().to_vec();
+    assert!(matches!(group.kind, NodeKind::Group { clip: true, .. }), "the new group clips");
+    assert_eq!(children.len(), 3);
+    assert!(children[0].name.as_deref() == Some("Mask") && clipping(&children[0]), "its mask is first and clips");
+    assert!(!clipping(&children[1]) && !clipping(&children[2]), "the others don't clip");
+    let output = run::<E>(
+        &mut s,
+        "var group = project.activeLayer.lastChild\n\
+         console.log('group', group.firstChild.name, group.firstChild.index)\n\
+         group.addChild(new Path({ segments: [[0, 0], [5, 0], [5, 5]], closed: true }))",
+    );
+    assert_eq!(output, ["group Mask 0"], "the script's group has its mask first too");
+    let children = layer(&s).children().unwrap().last().unwrap().children().unwrap().to_vec();
+    assert_eq!(children[0].name.as_deref(), Some("Mask"), "the mask stays first after a later insert");
+}
+
 /// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.
 fn writes_dashes<E: Engine>() {
     let (mut s, a, _) = document();
@@ -2768,6 +2840,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_guides_and_clip_masks() {
                 super::writes_guides_and_clip_masks::<$engine>();
+            }
+
+            #[test]
+            fn clip_mask_on_a_later_child_clips_by_it() {
+                super::clip_mask_on_a_later_child_clips_by_it::<$engine>();
             }
 
             #[test]
