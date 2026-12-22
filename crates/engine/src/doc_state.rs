@@ -1029,10 +1029,6 @@ impl DocState {
                     }
                 }
                 self.history.recost_last(&self.doc);
-                // An edit, even one that extends a step: what was undone before it is gone.
-                g.redo.retain(|e| !e.group_redo);
-                g.earlier_redo.append(&mut g.redo);
-                self.history.clear_redo(Some(&mut g.redo));
                 self.trim_history();
                 return;
             }

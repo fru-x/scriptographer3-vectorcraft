@@ -113,7 +113,14 @@ fn patch(s: &mut Session, p: &Value) -> Result<Value> {
     if extending {
         s.end_undo_group(false);
     }
-    Ok(result(added?, skipped))
+    let added = added?;
+    if extending {
+        // An edit, though it records no step of its own: what was undone before it is gone.
+        let st = s.doc_mut()?;
+        st.history.clear_redo(None);
+        st.prune_bookmarks();
+    }
+    Ok(result(added, skipped))
 }
 
 fn result(added: Added, skipped: Option<Skipped>) -> Value {
