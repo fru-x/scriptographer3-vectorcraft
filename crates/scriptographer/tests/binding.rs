@@ -1187,6 +1187,32 @@ fn writes_gradients<E: Engine>() {
     assert_eq!((geom.start, geom.end), (Point::new(150.0, 20.0), Point::new(180.0, 20.0)));
 }
 
+/// A fitted gradient as the app's current fill is in `currentStyle`: a script reads it there, and
+/// a path it makes without a fill takes it, still fitted to the path.
+fn new_paths_take_a_current_fitted_gradient_fill<E: Engine>() {
+    let (mut s, ..) = document();
+    let fill = gradient(GradientKind::Linear, None);
+    s.paint.fill = fill.clone();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    catch_up(&s, &mut runtime, &scope);
+    let style = vectorcraft_scriptographer::host::current_style(&s.paint.fill, &s.paint.stroke, s.paint.stroke_width, &s.new_type_style().fill);
+    runtime.set_current_style(&scope, &style).unwrap();
+    runtime
+        .execute(
+            &scope,
+            "console.log(project.currentStyle.fillColor && project.currentStyle.fillColor.type)\n\
+             Path.rectangle([0, 0], [10, 10])",
+        )
+        .unwrap();
+    for patch in runtime.take_patches().unwrap() {
+        s.execute("document.patch", &patch.params).unwrap();
+    }
+    assert_eq!(runtime.take_output(), ["gradient"], "the fitted gradient is in currentStyle");
+    let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!(added.appearance.fill_paint(), fill, "the new path takes it, still fitted");
+}
+
 /// The pattern "Tiles", made of a copy of `a`, its tile 40 × 20 around it, filling `a` at its place
 /// and `b` moved by 3.
 fn patterns(s: &mut Session, a: NodeId, b: NodeId) {
@@ -2797,6 +2823,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_gradients() {
                 super::writes_gradients::<$engine>();
+            }
+
+            #[test]
+            fn new_paths_take_a_current_fitted_gradient_fill() {
+                super::new_paths_take_a_current_fitted_gradient_fill::<$engine>();
             }
 
             #[test]
