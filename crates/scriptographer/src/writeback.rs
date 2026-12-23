@@ -18,6 +18,7 @@ use vectorcraft_doc::{
     Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LinkInfo, LiveShape, Node, NodeId, NodeKind, Scaling,
     StrokeAlign, TextWrap,
 };
+use vectorcraft_engine::uses_document_resources;
 
 use crate::binding::{Patch, node, number};
 use crate::effects;
@@ -138,11 +139,13 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
 }
 
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
-/// when they change nothing.
+/// when they change nothing. `documents` are all the open documents by their uids: an item
+/// that arrives from one of them unchanged goes in as it was there ([`News::kept_moved_art`]).
 pub(crate) fn patch<H: Clone + 'static>(
     call: &mut dyn Call<H>,
     uid: u64,
     doc: &Arc<Document>,
+    documents: &[(u64, Arc<Document>)],
     changes: Vec<Change<H>>,
     definitions: &[H],
     artboards: Vec<Json>,
@@ -153,7 +156,7 @@ pub(crate) fn patch<H: Clone + 'static>(
     let (patterns, symbols) = written_definitions(call, doc, definitions)?;
     let mut remove = Vec::new();
     let mut replace = Vec::new();
-    let mut news = News { insert: Vec::new(), inserted: Vec::new(), new: HashMap::new(), order: Vec::new(), images: Vec::new() };
+    let mut news = News { insert: Vec::new(), inserted: Vec::new(), new: HashMap::new(), order: Vec::new(), images: Vec::new(), documents };
     let mut parents = Vec::new();
     let clip_parents = normalize_clipping_parents(call, &changes)?;
     // A compound path's children are its geometry: a change of one, or of which it has, is the
@@ -490,7 +493,7 @@ fn tile_type(pitch: [f64; 2], shift: [f64; 2]) -> Option<TileType> {
 }
 
 /// The new items of a patch: each one an insert, in its parent's place, the parents first.
-struct News<H> {
+struct News<'a, H> {
     insert: Vec<Json>,
     /// The items, in the order of their inserts, which get the inserts' ids.
     inserted: Vec<H>,
@@ -499,9 +502,11 @@ struct News<H> {
     order: Vec<Json>,
     /// The images the new and changed rasters show.
     images: Vec<ImageBlob>,
+    /// All the open documents by their uids, whose nodes a new item may have come from.
+    documents: &'a [(u64, Arc<Document>)],
 }
 
-impl<H: Clone + 'static> News<H> {
+impl<H: Clone + 'static> News<'_, H> {
     /// Inserts `item` into `parent` (an id, `null` or `{new: k}`) at `index`, and a group's or
     /// layer's new children after it. The children it holds, new or already in the document, are
     /// its order list, so objects a script moved into a new group keep their ids. Returns its index
@@ -527,6 +532,11 @@ impl<H: Clone + 'static> News<H> {
                 return Ok(None);
             }
         };
+        // An item that came from another document and that the script didn't change goes in as
+        // it was there, with what Paper.js can't show in it:
+        if let Some(kept) = self.kept_moved_art(&node, moved_from(call, item)?) {
+            node = kept;
+        }
         if let NodeKind::Text(t) = &mut node.kind {
             let link = link(call, item)?;
             **t = text::written(None, None, (**t).clone(), link);
@@ -569,6 +579,34 @@ impl<H: Clone + 'static> News<H> {
         }
         Ok(Some(k))
     }
+
+    /// The node `new` as it was in the other document it came from, when the script didn't
+    /// change it on its way: that document's node `source` names, when it is, as Paper.js
+    /// shows both ([`same_art`]), so what Paper.js can't show in it — more fills and strokes,
+    /// a live shape — stays. `None` for an item with no source, which is text, which goes back
+    /// by its story, whose source node the script changed, or which refers to its document's
+    /// patterns, swatches or styles: cloned as it is, it would name this document's instead.
+    fn kept_moved_art(&self, new: &Node, source: Option<(u64, NodeId)>) -> Option<Node> {
+        if matches!(new.kind, NodeKind::Text(_)) {
+            return None;
+        }
+        let (uid, id) = source?;
+        let old = self.documents.iter().find(|(other, _)| *other == uid)?.1.node(id)?;
+        (!uses_document_resources(old) && same_art(old, new)).then(|| old.clone())
+    }
+}
+
+/// Where `item` came from, as the document uid and key recorded on it when it changed project
+/// (`_source = [host, key]`, the host carrying its document's uid): core stamps it before the
+/// item loses its key there and clears it when the new host gives it its own, so the write-back
+/// reads it still set. `None` for an item made here, which never changed project.
+fn moved_from<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Option<(u64, NodeId)>, Error> {
+    let Value::Js(source) = call.get(item, "_source")? else { return Ok(None) };
+    let Value::Js(host) = call.get(&source, "0")? else { return Ok(None) };
+    Ok(match (call.get(&host, "uid")?, call.get(&source, "1")?) {
+        (Value::Number(uid), Value::Number(key)) if uid >= 0.0 && key >= 0.0 => Some((uid as u64, NodeId(key as u64))),
+        _ => None,
+    })
 }
 
 /// The node of the new `item`, without its children, and whether it's a container, whose children

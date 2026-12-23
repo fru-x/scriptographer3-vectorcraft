@@ -186,6 +186,23 @@ fn node_refs(n: &Node, f: Visit) {
     });
 }
 
+/// Does `node` refer to its document's patterns, swatches or graphic styles, which cloning it
+/// into another document would leave naming that document's instead — an opacity mask's uses
+/// included, and a mask carried at all? What copy brings along for paste answers it as well.
+pub fn uses_document_resources(node: &Node) -> bool {
+    let mut found = false;
+    node_refs(node, &mut |reference| match reference {
+        Ref::Name(Res::Pattern | Res::Swatch, _) | Ref::Swatch(..) | Ref::Style(_) => found = true,
+        _ => {}
+    });
+    if found {
+        return true;
+    }
+    let mut masked = false;
+    node.walk(&mut |m| masked |= m.extras().mask.is_some());
+    masked
+}
+
 /// The `(name, xml)` of `e` when it is an SVG filter effect.
 fn filter_of(e: &Effect) -> Option<(String, String)> {
     let text = |k: &str| e.params.get(k).and_then(Value::as_str).map(str::to_string);

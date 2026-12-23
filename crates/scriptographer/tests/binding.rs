@@ -24,6 +24,38 @@ fn document() -> (Session, NodeId, NodeId) {
     (s, a, b)
 }
 
+/// The paints of `node`'s fill layers, in the order they are painted.
+fn fills(node: &Node) -> Vec<Paint> {
+    node.appearance.items.iter().filter_map(|i| if let AppearanceItem::Fill(f) = i { Some(f.paint.clone()) } else { None }).collect()
+}
+
+/// Puts `extra` under `id`'s own fill in the active document and returns that fill: the extra
+/// fill under its own, which Paper.js never shows a script.
+fn extra_fill_under(s: &mut Session, id: NodeId, extra: Paint) -> Paint {
+    let mut rect = node(s, id);
+    let top = rect.appearance.fill_paint();
+    let mut appearance = (*rect.appearance).clone();
+    appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra)));
+    rect.appearance = appearance.into();
+    s.execute("document.patch", &json!({ "replace": [rect] })).unwrap();
+    top
+}
+
+/// Binds the session's document `uid` in `runtime`, as the app does for each open document.
+fn bind<E: Engine>(runtime: &mut Runtime<E>, scope: &Scope<E::Handle>, s: &Session, uid: u64) {
+    let st = s.documents().iter().find(|d| d.uid == uid).unwrap();
+    runtime.bind(scope, uid, st.doc.clone(), st.selection.clone()).unwrap();
+}
+
+/// Applies every patch `runtime` took, each to its document, as the app does.
+fn apply_patches<E: Engine>(runtime: &mut Runtime<E>, s: &mut Session) {
+    for patch in runtime.take_patches().unwrap() {
+        let index = s.documents().iter().position(|d| d.uid == patch.uid).unwrap();
+        s.set_active(index);
+        s.execute("document.patch", &patch.params).unwrap();
+    }
+}
+
 /// The session's open documents, as the app sends them with each run.
 fn open_documents(s: &Session) -> Vec<OpenDocument> {
     s.documents()
@@ -2135,7 +2167,7 @@ fn a_switch_tells_the_projects<E: Engine>() {
 /// An item a script moves to another document's project leaves its own document and is new in
 /// the other, where no other object changes.
 fn items_move_between_documents<E: Engine>() {
-    let (mut s, a, b) = document();
+    let (mut s, a, _b) = document();
     s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
     s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
     let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
@@ -2162,7 +2194,117 @@ fn items_move_between_documents<E: Engine>() {
     assert_eq!(moved[0], before[0], "the ellipse is as it was");
     assert_ne!(moved[1].id, before[0].id, "the rectangle is new in the second document");
     let bounds = moved[1].geometric_bounds().unwrap();
-    assert_eq!((bounds.x0, bounds.y0, bounds.width(), bounds.height()), (50.0, 10.0, 30.0, 20.0), "where it was: {b:?}");
+    assert_eq!((bounds.x0, bounds.y0, bounds.width(), bounds.height()), (50.0, 10.0, 30.0, 20.0), "where it was: {bounds:?}");
+}
+
+/// An item a script moves to another document without touching it arrives there as it was: the
+/// extra fill under its own, which Paper.js never showed, stays.
+fn an_item_moved_to_another_document_keeps_its_extra_fill<E: Engine>() {
+    let (mut s, a, b) = document();
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = extra_fill_under(&mut s, b, extra.clone());
+    assert_eq!(fills(&node(&s, b)), [extra.clone(), top.clone()], "the extra fill is there before the script runs");
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
+    let before = s.documents()[1].doc.layers[0].children().unwrap().clone();
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    bind(&mut runtime, &scope, &s, first);
+    runtime.execute(&scope, "globalThis.rectangle = paper.project.activeLayer.lastChild").unwrap();
+    bind(&mut runtime, &scope, &s, second);
+    runtime.execute(&scope, "paper.project.activeLayer.addChild(rectangle)").unwrap();
+    apply_patches(&mut runtime, &mut s);
+    let layer = |s: &Session, i: usize| s.documents()[i].doc.layers[0].children().unwrap().clone();
+    assert_eq!(layer(&s, 0).iter().map(|n| n.id).collect::<Vec<_>>(), [a], "the rectangle left the first document");
+    let moved = layer(&s, 1);
+    assert_eq!(moved.len(), 2);
+    assert_eq!(moved[0], before[0], "the ellipse is as it was");
+    assert_ne!(moved[1].id, before[0].id, "the rectangle is new in the second document");
+    assert_eq!(fills(&moved[1]), [extra, top], "the extra fill under its own is still there");
+    let bounds = moved[1].geometric_bounds().unwrap();
+    assert_eq!((bounds.x0, bounds.y0, bounds.width(), bounds.height()), (50.0, 10.0, 30.0, 20.0), "where it was: {bounds:?}");
+}
+
+/// An item moved unchanged keeps its extra fill even when another object in its document looks
+/// exactly like it as Paper.js shows it.
+fn an_item_moved_unchanged_keeps_its_extra_fill_beside_a_twin<E: Engine>() {
+    let (mut s, a, b) = document();
+    let twin = NodeId(s.execute("shape.rectangle", &json!({"x": 50, "y": 10, "width": 30, "height": 20})).unwrap()["id"].as_u64().unwrap());
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = extra_fill_under(&mut s, b, extra.clone());
+    assert_eq!(fills(&node(&s, b)), [extra.clone(), top.clone()], "the extra fill is there before the script runs");
+    let twin_fills = fills(&node(&s, twin));
+    assert_eq!(twin_fills.len(), 1, "the twin has only its own fill");
+    assert_eq!(twin_fills[0], top, "the twin has only its own fill");
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    bind(&mut runtime, &scope, &s, first);
+    runtime.execute(&scope, &format!("globalThis.rectangle = paper.project.getItemByKey({})", b.0)).unwrap();
+    bind(&mut runtime, &scope, &s, second);
+    runtime.execute(&scope, "paper.project.activeLayer.addChild(rectangle)").unwrap();
+    apply_patches(&mut runtime, &mut s);
+    let layer = |s: &Session, i: usize| s.documents()[i].doc.layers[0].children().unwrap().clone();
+    assert_eq!(layer(&s, 0).iter().map(|n| n.id).collect::<Vec<_>>(), [a, twin], "the twin stayed in the first document");
+    let moved = layer(&s, 1);
+    assert_eq!(moved.len(), 2);
+    assert_eq!(fills(moved.last().unwrap()), [extra, top], "the extra fill under its own is still there");
+}
+
+/// An item a script makes in a document by importing another document's item as Paper.js has it
+/// does not take that item's extra fill: it never was that item.
+fn an_item_created_from_another_documents_item_does_not_take_its_extra_fill<E: Engine>() {
+    let (mut s, _a, b) = document();
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = extra_fill_under(&mut s, b, extra.clone());
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    bind(&mut runtime, &scope, &s, first);
+    runtime.execute(&scope, "globalThis.rectangle = paper.project.activeLayer.lastChild").unwrap();
+    bind(&mut runtime, &scope, &s, second);
+    runtime.execute(&scope, "paper.project.activeLayer.importJSON(rectangle.exportJSON())").unwrap();
+    apply_patches(&mut runtime, &mut s);
+    let layer = s.documents()[1].doc.layers[0].children().unwrap().clone();
+    assert_eq!(layer.len(), 2, "the import is new in the second document");
+    let created_fills = fills(layer.last().unwrap());
+    assert_eq!(created_fills.len(), 1, "only its own fill, not the original's extra one");
+    assert_eq!(created_fills[0], top, "only its own fill, not the original's extra one");
+    assert_eq!(fills(s.documents()[0].doc.node(b).unwrap()), [extra, top], "the original keeps its extra fill where it is");
+}
+
+/// An item moved unchanged whose extra fill is a pattern of its own document does not carry that
+/// fill to the other document, where a different pattern of the same name waits: it goes in as
+/// Paper.js has it, without the extra fill.
+fn a_moved_item_with_a_pattern_extra_fill_does_not_take_the_targets_pattern<E: Engine>() {
+    let (mut s, a, b) = document();
+    s.execute("object.pattern.make", &json!({"ids": [a.0], "name": "Dots", "width": 40, "height": 20, "edit": false})).unwrap();
+    let pattern = Paint::Pattern { pattern: "Dots".into(), xf: Affine::IDENTITY };
+    let top = extra_fill_under(&mut s, b, pattern.clone());
+    assert_eq!(fills(&node(&s, b)), [pattern, top.clone()], "the pattern fill is under its own before the script runs");
+    s.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    let ellipse = NodeId(s.execute("shape.ellipse", &json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap()["id"].as_u64().unwrap());
+    s.execute("object.pattern.make", &json!({"ids": [ellipse.0], "name": "Dots", "width": 40, "height": 20, "edit": false})).unwrap();
+    let dots = |i: usize| s.documents()[i].doc.pattern("Dots").unwrap().art[0].geometric_bounds().unwrap();
+    assert_ne!(dots(0), dots(1), "the same name is a different pattern in each document");
+    let [first, second] = [0, 1].map(|i| s.documents()[i].uid);
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    bind(&mut runtime, &scope, &s, first);
+    runtime.execute(&scope, &format!("globalThis.rectangle = paper.project.getItemByKey({})", b.0)).unwrap();
+    bind(&mut runtime, &scope, &s, second);
+    runtime.execute(&scope, "paper.project.activeLayer.addChild(rectangle)").unwrap();
+    apply_patches(&mut runtime, &mut s);
+    assert_eq!(s.documents()[0].doc.layers[0].children().unwrap().len(), 1, "the rectangle left the first document");
+    let moved = s.documents()[1].doc.layers[0].children().unwrap().last().unwrap();
+    let moved_fills = fills(moved);
+    assert_eq!(moved_fills.len(), 1, "only its own fill, not the first document's pattern under it");
+    assert_eq!(moved_fills[0], top, "only its own fill, not the first document's pattern under it");
 }
 
 /// A raster a script makes of an image from the web goes in once the image has loaded, in a later
@@ -3014,6 +3156,26 @@ macro_rules! engine_tests {
             #[test]
             fn items_move_between_documents() {
                 super::items_move_between_documents::<$engine>();
+            }
+
+            #[test]
+            fn an_item_moved_to_another_document_keeps_its_extra_fill() {
+                super::an_item_moved_to_another_document_keeps_its_extra_fill::<$engine>();
+            }
+
+            #[test]
+            fn an_item_moved_unchanged_keeps_its_extra_fill_beside_a_twin() {
+                super::an_item_moved_unchanged_keeps_its_extra_fill_beside_a_twin::<$engine>();
+            }
+
+            #[test]
+            fn an_item_created_from_another_documents_item_does_not_take_its_extra_fill() {
+                super::an_item_created_from_another_documents_item_does_not_take_its_extra_fill::<$engine>();
+            }
+
+            #[test]
+            fn a_moved_item_with_a_pattern_extra_fill_does_not_take_the_targets_pattern() {
+                super::a_moved_item_with_a_pattern_extra_fill_does_not_take_the_targets_pattern::<$engine>();
             }
 
             #[test]

@@ -18,6 +18,8 @@ boa = ["scriptographer-runtime/boa"]
 scriptographer-runtime = { workspace = true }
 vectorcraft-color = { workspace = true }
 vectorcraft-doc = { workspace = true }
+# The clipboard's document-resource references, for what a moved item carries with it.
+vectorcraft-engine = { workspace = true }
 # The app's geometry effects, for what scripts' effects draw.
 vectorcraft-effects = { workspace = true }
 # The manifests of the effects scripts define, as plug-ins describe theirs.
