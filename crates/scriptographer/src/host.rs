@@ -677,7 +677,7 @@ pub(crate) fn color(paint: &Paint, bounds: Option<Rect>) -> Option<Value> {
 }
 
 /// A colour as a Paper.js colour, with `alpha` when it isn't opaque.
-fn solid(color: Color, alpha: f32) -> Value {
+pub(crate) fn solid(color: Color, alpha: f32) -> Value {
     let mut value = match color {
         Color::Rgb { r, g, b } => json!([r, g, b]),
         // VectorCraft's grey is ink (0 = white), Paper.js's is lightness (0 = black).

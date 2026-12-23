@@ -1235,6 +1235,41 @@ fn writes_patterns<E: Engine>() {
     assert!(s.active().unwrap().doc.swatch_name_taken("New Pattern"), "it gets a swatch");
 }
 
+/// A swatch a script makes paints what refers to it in its color or gradient, also tinted and in a
+/// gradient's stop, and the script's other changes arrive with it.
+fn writes_colors_of_new_swatches<E: Engine>() {
+    let (mut s, a, b) = document();
+    run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         layer.firstChild.fillColor = { swatch: new SwatchDefinition({ color: 'red', name: 'Ink' }) }\n\
+         layer.lastChild.position += [100, 0]",
+    );
+    assert_eq!(node(&s, b).geometric_bounds().unwrap().x0, 150.0, "the script's other change arrives");
+    assert_eq!(node(&s, a).appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
+    run::<E>(
+        &mut s,
+        "var ink = new SwatchDefinition({ color: 'lime', name: 'Ink' })\n\
+         project.activeLayer.firstChild.fillColor = { gradient: { stops: [[{ swatch: ink }, 0], ['blue', 1]] }, origin: [0, 0], destination: [10, 0] }",
+    );
+    let Paint::Gradient(g) = node(&s, a).appearance.fill_paint() else { panic!("a gradient") };
+    let colors: Vec<_> = g.gradient.stops.iter().map(|stop| stop.color).collect();
+    assert_eq!(colors, [Color::rgb(0.0, 1.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+    run::<E>(
+        &mut s,
+        "var ink = new SwatchDefinition({ color: 'red' })\n\
+         var fade = new SwatchDefinition({ gradient: { stops: [[{ swatch: ink }, 0], ['blue', 1]] } })\n\
+         var layer = project.activeLayer\n\
+         layer.firstChild.fillColor = { swatch: ink, tint: 0.5 }\n\
+         layer.lastChild.fillColor = { swatch: fade, origin: [0, 0], destination: [10, 0] }",
+    );
+    assert_eq!(node(&s, a).appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.5, 0.5)));
+    let Paint::Gradient(g) = node(&s, b).appearance.fill_paint() else { panic!("the swatch's gradient") };
+    let colors: Vec<_> = g.gradient.stops.iter().map(|stop| stop.color).collect();
+    assert_eq!(colors, [Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+    assert_eq!(g.geom.map(|geom| geom.end), Some(Point::new(10.0, 0.0)), "placed by the color");
+}
+
 /// Moving art a script moves takes its pattern's tiles with it only when Transform Pattern Tiles
 /// is on; with it off, the art moves and the tiles stay in the document, also when only its
 /// opacity changes in later work, while an explicit `{ patterns: true }` still takes them along.
@@ -2777,6 +2812,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_patterns() {
                 super::writes_patterns::<$engine>();
+            }
+
+            #[test]
+            fn writes_colors_of_new_swatches() {
+                super::writes_colors_of_new_swatches::<$engine>();
             }
 
             #[test]

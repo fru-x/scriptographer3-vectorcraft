@@ -297,15 +297,19 @@ pub(crate) fn patch<H: Clone + 'static>(
 
 /// Gives each new definition of `definitions`, which have no key yet, its name in the document and
 /// its key: the name it has, or "New Symbol" or "New Pattern", numbered where the document or an
-/// earlier one has it. Returns the keys.
+/// earlier one has it. Returns the keys. Swatches get none: colors go in without them, see
+/// [`resolved`].
 fn create<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, definitions: &[H]) -> Result<Vec<String>, Error> {
     let mut created: Vec<String> = Vec::new();
     for definition in definitions {
         if matches!(call.get(definition, "key")?, Value::String(_)) {
             continue;
         }
-        let is_symbol = matches!(call.get(definition, "className")?, Value::String(class) if class == "SymbolDefinition");
-        let (prefix, base) = if is_symbol { ("symbol", "New Symbol") } else { ("pattern", "New Pattern") };
+        let (is_symbol, prefix, base) = match call.get(definition, "className")? {
+            Value::String(class) if class == "SymbolDefinition" => (true, "symbol", "New Symbol"),
+            Value::String(class) if class == "PatternDefinition" => (false, "pattern", "New Pattern"),
+            _ => continue,
+        };
         let base = match call.get(definition, "name")? {
             Value::String(name) if !name.trim().is_empty() => name.trim().to_owned(),
             _ => base.to_owned(),
@@ -788,8 +792,8 @@ fn is_project<H>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
     Ok(matches!(call.get(item, "className")?, Value::String(c) if c == "Project"))
 }
 
-/// The item's JSON, as `exportJSON()` gives it, with the gradients it shares through its
-/// dictionary in place.
+/// The item's JSON, as `exportJSON()` gives it, with the gradients and swatches it shares through
+/// its dictionary in place, see [`resolved`].
 pub(crate) fn export<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
     let json = exported(call, item)?;
     Ok(match json.as_array().map(Vec::as_slice) {
@@ -814,16 +818,38 @@ pub(crate) fn exported<H: Clone + 'static>(call: &mut dyn Call<H>, object: &H) -
     }
 }
 
-/// `json` with each reference to a definition, `["#id"]`, replaced by it.
+/// `json` with each reference to a definition, `["#id"]`, replaced by it, and each color that
+/// refers to a swatch by the color it shows, as the document doesn't get the script's swatches.
 fn resolved(json: &Json, definitions: &Map<String, Json>) -> Json {
     match json {
         Json::Array(list) => match list.as_slice() {
-            [Json::String(id)] => definitions.get(id).cloned().unwrap_or_else(|| json.clone()),
-            _ => Json::Array(list.iter().map(|json| resolved(json, definitions)).collect()),
+            [Json::String(id)] => definitions.get(id).map_or_else(|| json.clone(), |definition| resolved(definition, definitions)),
+            _ => {
+                let list: Vec<Json> = list.iter().map(|json| resolved(json, definitions)).collect();
+                swatch_color(&list).unwrap_or(Json::Array(list))
+            }
         },
         Json::Object(map) => Json::Object(map.iter().map(|(key, json)| (key.clone(), resolved(json, definitions))).collect()),
         _ => json.clone(),
     }
+}
+
+/// The color that a Paper.js color shows which refers to a swatch: `['swatch', ['SwatchDefinition',
+/// { color }], tint?]` is the swatch's color, tinted, and `['swatch', ['SwatchDefinition',
+/// { gradient }], origin, …]` its gradient, placed there. None for any other JSON.
+fn swatch_color(list: &[Json]) -> Option<Json> {
+    let [Json::String(kind), Json::Array(swatch), values @ ..] = list else { return None };
+    let [Json::String(class), props] = swatch.as_slice() else { return None };
+    if kind != "swatch" || class != "SwatchDefinition" {
+        return None;
+    }
+    if let Some(gradient) = props.get("gradient") {
+        return Some(Json::Array([json!("gradient"), gradient.clone()].into_iter().chain(values.iter().cloned()).collect()));
+    }
+    // Paper.js shows a swatch without a color as black:
+    let (color, alpha) = props.get("color").and_then(color).unwrap_or((Color::Gray { k: 1.0 }, 1.0));
+    let tint = values.first().and_then(Json::as_f64).unwrap_or(1.0);
+    Some(crate::host::solid(color.tinted(tint as f32), alpha))
 }
 
 fn node_json(node: &Node) -> Result<Json, Error> {
