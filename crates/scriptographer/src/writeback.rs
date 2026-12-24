@@ -114,10 +114,7 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for change in changes {
-        if !matches!(change.class.as_str(), "Path" | "CompoundPath" | "Shape")
-            || !matches!(call.get(&change.item, "clipMask")?, Value::Bool(true))
-            || number(call.get(&change.item, "index")?) == 0.0
-        {
+        if !matches!(call.get(&change.item, "clipMask")?, Value::Bool(true)) || number(call.get(&change.item, "index")?) == 0.0 {
             continue;
         }
         let Value::Js(parent) = call.get(&change.item, "parent")? else { continue };

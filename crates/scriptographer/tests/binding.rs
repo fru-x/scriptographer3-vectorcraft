@@ -344,6 +344,41 @@ fn clip_mask_on_a_later_child_clips_by_it<E: Engine>() {
     assert_eq!(children[0].name.as_deref(), Some("Mask"), "the mask stays first after a later insert");
 }
 
+/// A clip mask on a child that isn't a `Path` moves to the first place in the group, like it does
+/// for a path: the script's group sees it first, the document's group clips by it, and the child
+/// itself keeps no `clipping`, which only paths have.
+fn clip_mask_on_a_child_that_is_not_a_path_moves_to_first<E: Engine>() {
+    let (mut s, _, _) = document();
+    run::<E>(
+        &mut s,
+        "var inner = new Group({ children: [new Path({ segments: [[10, 10], [40, 10], [40, 40], [10, 40]], closed: true })] })\n\
+         inner.name = 'Inner'\n\
+         var group = new Group({ children: [\n\
+         new Path({ segments: [[0, 0], [30, 0], [30, 30], [0, 30]], closed: true }),\n\
+         inner\n\
+         ]})",
+    );
+    run::<E>(
+        &mut s,
+        "var group = project.activeLayer.lastChild\n\
+                    group.children[1].clipMask = true",
+    );
+    let layer = |s: &Session| s.active().unwrap().doc.layers[0].clone();
+    let group = layer(&s).children().unwrap().last().unwrap().clone();
+    let children = group.children().unwrap().to_vec();
+    assert!(matches!(group.kind, NodeKind::Group { clip: true, .. }), "the group clips");
+    assert_eq!(children.len(), 2);
+    assert!(matches!(children[0].kind, NodeKind::Group { .. }), "the marked child is a group, not a path, so it has no clipping");
+    assert_eq!(children[0].name.as_deref(), Some("Inner"), "the marked child is first");
+    assert!(matches!(children[1].kind, NodeKind::Path { .. }), "the other is a path, after it");
+    let output = run::<E>(
+        &mut s,
+        "var group = project.activeLayer.lastChild\n\
+         console.log('group', group.firstChild.name, group.firstChild.index)",
+    );
+    assert_eq!(output, ["group Inner 0"], "the script's group has the marked child first");
+}
+
 /// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.
 fn writes_dashes<E: Engine>() {
     let (mut s, a, _) = document();
@@ -3321,6 +3356,11 @@ macro_rules! engine_tests {
             #[test]
             fn clip_mask_on_a_later_child_clips_by_it() {
                 super::clip_mask_on_a_later_child_clips_by_it::<$engine>();
+            }
+
+            #[test]
+            fn clip_mask_on_a_child_that_is_not_a_path_moves_to_first() {
+                super::clip_mask_on_a_child_that_is_not_a_path_moves_to_first::<$engine>();
             }
 
             #[test]
