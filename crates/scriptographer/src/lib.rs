@@ -47,7 +47,7 @@ fn state_mut<H: 'static>(host: &mut Host<H>) -> Result<&mut State<H>, Error> {
     host.bridge_mut().ok_or_else(no_state)
 }
 
-/// The Paper.js scope, for its `importJSON()` and `exportJSON()`.
+/// The Paper.js scope, for its `importJson()` and `exportJson()`.
 fn paper<H: Clone + 'static>(call: &mut dyn Call<H>) -> Result<H, Error> {
     state(&call.host()?.borrow())?.paper.clone().ok_or_else(no_state)
 }

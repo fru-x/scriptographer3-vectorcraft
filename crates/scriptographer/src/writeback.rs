@@ -28,11 +28,12 @@ use crate::{Call, Error, Value, method, object};
 
 /// Paper.js's `ChangeFlag`s.
 mod change {
-    pub const CHILDREN: u32 = 0x2;
-    pub const INSERTION: u32 = 0x4;
-    /// Everything that changes an item's own content or attributes.
-    pub const CONTENT: u32 = 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | PIXELS | 0x800;
-    pub const PIXELS: u32 = 0x400;
+    pub const STRUCTURE: u32 = 0x1;
+    /// Everything that changes an item's own content or attributes: `TRANSFORM`, `GEOMETRY`,
+    /// `STROKE`, `PAINT`, `COMPOSITE`, `METADATA`, `CONTENT` and `PIXELS`.
+    pub const CONTENT: u32 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | PIXELS;
+    pub const PIXELS: u32 = 0x100;
+    pub const CHILDREN: u32 = 0x400;
 }
 
 /// One entry of the change log: `reordered` when the item's children changed in order other than by
@@ -170,12 +171,13 @@ pub(crate) fn patch<H: Clone + 'static>(
         }
         match change.key {
             Some(id) if !change.inserted => {
-                if change.flags & change::INSERTION != 0 {
+                if change.flags & change::STRUCTURE != 0 {
                     remove.push(json!(id.0));
                 }
             }
             Some(id) => {
-                if change.flags & change::CONTENT != 0 {
+                // Paper.js tells a container about its masks as about its children:
+                if change.flags & change::CONTENT != 0 || change.flags & change::CHILDREN != 0 && changed_clip(call, doc, change)?.is_some() {
                     replace.extend(replaced(call, doc, node(doc, id)?, change, &mut news.images)?);
                     replaced_ids.push(id);
                     if is_text(&change.class) {
@@ -693,16 +695,21 @@ fn is_loading<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<bo
 /// Gives `image` the transform of the raster's matrix, unless it's the one it has but for the
 /// precision of floats.
 fn write_matrix<H: Clone + 'static>(call: &mut dyn Call<H>, raster: &H, image: &mut ImageObject) -> Result<(), Error> {
-    let matrix = crate::handle(call.get(raster, "matrix")?, "matrix")?;
+    let matrix = item_matrix(call, raster)?;
+    let xf = matrix * raster_centre(image).inverse();
+    if matrix.is_finite() && !is_same_affine(&xf, &image.xf) {
+        image.xf = xf;
+    }
+    Ok(())
+}
+
+fn item_matrix<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Affine, Error> {
+    let matrix = object(call, item, "matrix")?;
     let mut values = [0.0; 6];
     for (value, key) in values.iter_mut().zip(["a", "b", "c", "d", "tx", "ty"]) {
         *value = number(call.get(&matrix, key)?);
     }
-    let xf = Affine::new(values) * raster_centre(image).inverse();
-    if values.iter().all(|n| n.is_finite()) && !is_same_affine(&xf, &image.xf) {
-        image.xf = xf;
-    }
-    Ok(())
+    Ok(Affine::new(values))
 }
 
 /// The property that marks an item the document can't hold, which write-back leaves out.
@@ -792,7 +799,7 @@ fn is_project<H>(call: &mut dyn Call<H>, item: &H) -> Result<bool, Error> {
     Ok(matches!(call.get(item, "className")?, Value::String(c) if c == "Project"))
 }
 
-/// The item's JSON, as `exportJSON()` gives it, with the gradients and swatches it shares through
+/// The item's JSON, as `exportJson()` gives it, with the gradients and swatches it shares through
 /// its dictionary in place, see [`resolved`].
 pub(crate) fn export<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
     let json = exported(call, item)?;
@@ -805,16 +812,16 @@ pub(crate) fn export<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Re
     })
 }
 
-/// A Paper.js object's own JSON, the scope's `exportJSON()` parsed, its numbers rounded to 12 decimals: past
+/// A Paper.js object's own JSON, the scope's `exportJson()` parsed, its numbers rounded to 12 decimals: past
 /// what a document holds, unlike the 5 Paper.js writes by default, but short of the noise of float
 /// arithmetic (`0.19999999999999998`).
 pub(crate) fn exported<H: Clone + 'static>(call: &mut dyn Call<H>, object: &H) -> Result<Json, Error> {
     let paper = crate::paper(call)?;
     let options = call.new_object()?;
     call.set(&options, "precision", &Value::Number(12.0))?;
-    match method(call, &paper, "exportJSON", &[Value::Js(object.clone()), Value::Js(options)])? {
-        Value::String(json) => serde_json::from_str(&json).map_err(|e| Error::Script(format!("exportJSON(): {e}"))),
-        _ => Err(Error::Script("exportJSON() didn't return a string".into())),
+    match method(call, &paper, "exportJson", &[Value::Js(object.clone()), Value::Js(options)])? {
+        Value::String(json) => serde_json::from_str(&json).map_err(|e| Error::Script(format!("exportJson(): {e}"))),
+        _ => Err(Error::Script("exportJson() didn't return a string".into())),
     }
 }
 
@@ -867,7 +874,11 @@ fn replaced<H: Clone + 'static>(
     images: &mut Vec<ImageBlob>,
 ) -> Result<Option<Json>, Error> {
     let mut node = original.clone();
-    let before = item_json(original, &Default::default());
+    let mut before = item_json(original, &Default::default());
+    // The script was given this apart, as a flag of the item's record:
+    if matches!(original.kind, NodeKind::Path { clipping: true, .. }) {
+        before[1]["clipMask"] = Json::Bool(true);
+    }
     match change.class.as_str() {
         "Path" | "CompoundPath" => {
             let json = export(call, &change.item)?;
@@ -931,7 +942,11 @@ fn replaced<H: Clone + 'static>(
             if let NodeKind::Text(t) = &original.kind {
                 let view = text::story_view(doc, original.id, t);
                 let (seen, shown) = text::unfolded(&view, &original.appearance);
-                let (mut edited, first) = text::text_object(&json, Some((&seen, &shown)))?;
+                let placement = match story_items(call, &change.item)?.first() {
+                    Some(first) => Some(item_matrix(call, first)?),
+                    None => None,
+                };
+                let (mut edited, first) = text::text_object(&json, Some((&seen, &shown)), placement)?;
                 let mut appearance = (*original.appearance).clone();
                 text::fold(&mut edited, &first, shown.contains(&true), &mut appearance);
                 node.appearance = appearance.into();
@@ -957,7 +972,7 @@ fn replaced<H: Clone + 'static>(
             *clipping = matches!(call.get(&change.item, "clipMask")?, Value::Bool(true));
             *guide = matches!(call.get(&change.item, "guide")?, Value::Bool(true));
         }
-        NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = matches!(call.get(&change.item, "clipped")?, Value::Bool(true)),
+        NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. } => *clip = changed_clip(call, doc, change)?.unwrap_or(*clip),
         _ => {}
     }
     // A change of what the document doesn't keep, such as a path's stroke profile, changes nothing:
@@ -975,6 +990,18 @@ fn replaced<H: Clone + 'static>(
         kind.remove(children_key(&node));
     }
     Ok(Some(json))
+}
+
+/// Whether the group or layer of `change` clips, when the script changed that. One that clips by
+/// what Paper.js can't mark as a mask, such as text, reads as one that doesn't, and stays as it is.
+fn changed_clip<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Document, change: &Change<H>) -> Result<Option<bool>, Error> {
+    let Some(NodeKind::Group { children, .. } | NodeKind::Layer { children, .. }) = change.key.and_then(|id| doc.node(id)).map(|node| &node.kind)
+    else {
+        return Ok(None);
+    };
+    let was = children.iter().any(|child| matches!(child.kind, NodeKind::Path { clipping: true, .. }));
+    let is = matches!(call.get(&change.item, "clipped")?, Value::Bool(true));
+    Ok((is != was).then_some(is))
 }
 
 fn children_key(node: &Node) -> &'static str {
@@ -1101,15 +1128,22 @@ fn apply_attributes(node: &mut Node, props: &Map<String, Json>, before: &Json) {
     }
 }
 
-/// The top fill and stroke and their order, where they differ from `before`.
+/// The top fill and stroke and their order, where they differ from `before`. Paper.js doesn't draw
+/// those of a clip mask, and VectorCraft does: so a script gives a mask none, and one the document
+/// paints keeps its own.
 fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json) {
     let changed = |key: &str| {
         let now = props.get(key).unwrap_or(&Json::Null);
         (now != before.get(key).unwrap_or(&Json::Null)).then_some(now)
     };
-    // A solid colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
-    let alpha = |key: &str| changed(key).and_then(color).map(|(_, alpha)| alpha);
-    if let Some(fill) = changed_paint(props.get("fillColor"), before.get("fillColor")) {
+    let is_mask = |clip_mask: Option<&Json>| clip_mask.and_then(Json::as_bool) == Some(true);
+    let color = |key: &str| {
+        let is_painted = is_mask(before.get("clipMask")) && before.get(key).is_some();
+        props.get(key).filter(|_| is_painted || !is_mask(props.get("clipMask")))
+    };
+    // A colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
+    let alpha = |key: &str| color(key).filter(|color| Some(*color) != before.get(key)).and_then(alpha);
+    if let Some(fill) = changed_paint(color("fillColor"), before.get("fillColor")) {
         let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), before.get("fillColor"));
         appearance.set_fill(kept);
     }
@@ -1118,7 +1152,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     {
         fill.opacity = alpha;
     }
-    if let Some(stroke) = changed_paint(props.get("strokeColor"), before.get("strokeColor")) {
+    if let Some(stroke) = changed_paint(color("strokeColor"), before.get("strokeColor")) {
         let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint), before.get("strokeColor"));
         appearance.set_stroke(kept);
     }
@@ -1200,6 +1234,7 @@ pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>, before: Option<&Json>)
             }
             let json = |geom: &Option<GradientGeom>| serde_json::to_value(geom).unwrap_or_default();
             if old.geom.is_none()
+                && new.geom.is_some()
                 && let Some(Paint::Gradient(given)) = before.and_then(paint)
                 && is_close(&json(&new.geom), &json(&given.geom))
             {
@@ -1349,9 +1384,9 @@ fn pattern(components: &[Json]) -> Option<Paint> {
     Some(Paint::Pattern { pattern: name, xf })
 }
 
-/// A Paper.js gradient colour, `['gradient', ['Gradient', stops, radial], origin, destination,
-/// highlight, aspect]`, as a gradient placed where it is. Stops are `[color, offset]`, spread
-/// evenly where they have no offset.
+/// A Paper.js gradient colour as a gradient: `['gradient', ['Gradient', stops, radial], origin,
+/// destination, highlight, aspect]` placed where it is, and `['gradient', gradient, angle?]` fitted
+/// to its object. Stops are `[color, offset]`, spread evenly where they have no offset.
 fn gradient(json: &Json) -> Option<GradientPaint> {
     let (_, list) = color_list(json)?;
     let [gradient, points @ ..] = list else {
@@ -1378,16 +1413,14 @@ fn gradient(json: &Json) -> Option<GradientPaint> {
         }
     };
     let aspect = points.get(3).and_then(Json::as_f64).filter(|a| a.is_finite() && *a > 0.0).unwrap_or(1.0);
-    let geom = GradientGeom { start: point(0)?, end: point(1)?, aspect, focal: point(2) };
+    let geom = match points.get(1) {
+        None | Some(Json::Null) => None,
+        _ => Some(GradientGeom { start: point(0)?, end: point(1)?, aspect, focal: point(2) }),
+    };
+    // Paper.js's angles are clockwise, and VectorCraft's counterclockwise:
+    let angle = geom.map_or_else(|| 0.0 - points.first().and_then(Json::as_f64).unwrap_or(0.0), |geom| geom.angle_deg());
     let kind = if gradient.get(1).and_then(Json::as_bool) == Some(true) { GradientKind::Radial } else { GradientKind::Linear };
-    Some(GradientPaint {
-        gradient: Gradient::new(kind, stops),
-        geom: Some(geom),
-        angle: geom.angle_deg(),
-        swatch: None,
-        freeform: None,
-        contour: None,
-    })
+    Some(GradientPaint { gradient: Gradient::new(kind, stops), geom, angle, swatch: None, freeform: None, contour: None })
 }
 
 /// A Paper.js solid colour and its alpha: `[r, g, b, alpha?]` or `['gray', g, alpha?]`,
@@ -1405,6 +1438,16 @@ pub(crate) fn color(json: &Json) -> Option<(Color, f32)> {
             Some((Color::rgb(r, g, b), alpha(3)))
         }
         _ => None,
+    }
+}
+
+/// The alpha of a Paper.js colour of any type, 1 where it has none. None for no colour.
+fn alpha(json: &Json) -> Option<f32> {
+    let component = |values: &[Json], i: usize| values.get(i).and_then(Json::as_f64).map_or(1.0, |alpha| alpha.clamp(0.0, 1.0) as f32);
+    match color_list(json)? {
+        ("gradient", values) => Some(component(values, 5)),
+        ("pattern", values) => Some(component(values, 2)),
+        _ => color(json).map(|(_, alpha)| alpha),
     }
 }
 
@@ -1556,7 +1599,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
             node
         }
         "PointText" | "AreaText" | "PathText" => {
-            let (mut t, first) = text::text_object(json, None)?;
+            let (mut t, first) = text::text_object(json, None, None)?;
             let mut appearance = Appearance::default();
             text::fold(&mut t, &first, false, &mut appearance);
             let mut node = Node::new(id, NodeKind::Text(Box::new(t)));

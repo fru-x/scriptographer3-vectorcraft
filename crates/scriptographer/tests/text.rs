@@ -4,9 +4,9 @@
 //! and PathText, laid out by VectorCraft's text layout, and what a script changes in them goes
 //! back to the document.
 
-use craft_geom::{Affine, Point};
+use craft_geom::Point;
 use serde_json::{Value, json};
-use vectorcraft_color::{Color, Gradient, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TabAlign, TextObject};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::host::{Columns, flags as host_flags};
@@ -377,7 +377,12 @@ fn a_new_pattern_in_linked_text_reaches_the_document<E: Engine>() {
     let pattern = doc.pattern("New Pattern").expect("the pattern only the text uses is the document's");
     assert_eq!(pattern.art[0].geometric_bounds().unwrap(), craft_geom::Rect::new(0.0, 0.0, 5.0, 5.0));
     assert!(doc.swatch_name_taken("New Pattern"), "it gets a swatch");
-    assert_eq!(text(&s, area).runs[0].style.fill, Paint::Pattern { pattern: "New Pattern".into(), xf: Affine::IDENTITY }, "the run paints with it");
+    let back = text(&s, area).xf.inverse();
+    assert_eq!(
+        text(&s, area).runs[0].style.fill,
+        Paint::Pattern { pattern: "New Pattern".into(), xf: back },
+        "the run paints with it, from the document's origin"
+    );
 }
 
 /// `paintOrder: 'stroke'` on text is the stroke under its characters: the object's own, below the
@@ -582,9 +587,10 @@ fn items_wrap_text<E: Engine>() {
     assert_eq!((wrap.offset, wrap.invert), (10.0, false));
 }
 
-/// Gradients in text are in its own space, as its runs paint them: they turn with the text, and
-/// one that fits the text still fits it while a script leaves it alone.
-fn text_gradients_are_in_its_own_space<E: Engine>() {
+/// Gradients in text are in the document for scripts, as those of other items, and in the text's
+/// own space in the document, as its runs paint them: they turn with the text, and one that fits
+/// the text still fits it while a script leaves it alone.
+fn text_gradients_go_along_with_the_text<E: Engine>() {
     let (mut s, _, point, _) = document();
     let mut stops = vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))];
     stops[0].midpoint = 0.3;
@@ -603,7 +609,7 @@ fn text_gradients_are_in_its_own_space<E: Engine>() {
         }
     }
     apply_patch(&mut s, &json!({ "replace": [n] })).unwrap();
-    let bounds = text(&s, point).local_bounds();
+    let (bounds, before) = (text(&s, point).local_bounds(), text(&s, point).xf.translation());
     let output = run::<E>(
         &mut s,
         &format!(
@@ -613,13 +619,46 @@ fn text_gradients_are_in_its_own_space<E: Engine>() {
         ),
     );
     let round = |x: f64| (x * 1e3).round() / 1e3;
-    assert_eq!(output, [format!("{} {}", round(bounds.x0), round(bounds.x1))]);
+    assert_eq!(output, [format!("{} {}", round(before.x + bounds.x0), round(before.x + bounds.x1))]);
     let t = text(&s, point);
     assert_eq!(t.xf.as_coeffs()[..4], [0.0, 1.0, -1.0, 0.0], "the text turned");
     let Paint::Gradient(g) = &t.runs[0].style.fill else { panic!("a gradient") };
-    assert_eq!(g.geom.map(|g| (g.start, g.end)), Some((Point::new(0.0, 0.0), Point::new(50.0, 0.0))));
+    let geom = g.geom.expect("a placed gradient");
+    let is_at = |p: Point, x: f64, y: f64| (t.xf * p).distance(Point::new(x, y)) < 1e-6;
+    assert!(is_at(geom.start, 0.0, 0.0) && is_at(geom.end, 50.0, 0.0), "where the script put it in the document: {geom:?}");
     assert_eq!(g.gradient.stops[0].midpoint, 0.3, "the midpoint Paper.js can't show stays");
     assert_eq!(t.runs.last().unwrap().style.fill, fitted, "the rest still fits the text");
+}
+
+/// The colors of linked text go along with its first frame: whichever frame a script turns, the
+/// story keeps its text and its gradients, and each frame its share.
+fn gradients_of_linked_text_stay_when_a_frame_turns<E: Engine>() {
+    let (mut s, _, _, area) = document();
+    let stops = vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))];
+    let geom = GradientGeom { start: Point::new(0.0, 0.0), end: Point::new(40.0, 10.0), aspect: 1.0, focal: None };
+    let mut n = node(&s, area);
+    if let NodeKind::Text(t) = &mut n.kind {
+        for run in &mut t.runs {
+            run.style.fill = Paint::Gradient(Box::new(GradientPaint {
+                gradient: Gradient::new(GradientKind::Linear, stops.clone()),
+                geom: Some(geom),
+                angle: geom.angle_deg(),
+                swatch: None,
+                freeform: None,
+                contour: None,
+            }));
+        }
+    }
+    apply_patch(&mut s, &json!({ "replace": [n] })).unwrap();
+    let next = threaded(&mut s, area);
+    for turned in [next, area] {
+        let was = [area, next].map(|id| text(&s, id).runs);
+        assert!(was.iter().all(|runs| runs.iter().any(|run| !run.text.is_empty())), "each frame shows a part");
+        let xf = text(&s, turned).xf;
+        run::<E>(&mut s, &format!("project.getItemByKey({}).rotate(30)", turned.0));
+        assert_ne!(text(&s, turned).xf, xf, "the frame turned");
+        assert_eq!([area, next].map(|id| text(&s, id).runs), was);
+    }
 }
 
 macro_rules! engine_tests {
@@ -636,8 +675,13 @@ macro_rules! engine_tests {
             }
 
             #[test]
-            fn text_gradients_are_in_its_own_space() {
-                super::text_gradients_are_in_its_own_space::<$engine>();
+            fn text_gradients_go_along_with_the_text() {
+                super::text_gradients_go_along_with_the_text::<$engine>();
+            }
+
+            #[test]
+            fn gradients_of_linked_text_stay_when_a_frame_turns() {
+                super::gradients_of_linked_text_stay_when_a_frame_turns::<$engine>();
             }
 
             #[test]

@@ -1,6 +1,6 @@
 //! Text objects as Paper.js text items, and back: point type is a `PointText`, area type an
 //! `AreaText` and type on a path a `PathText`, with its runs and paragraphs in the form of
-//! `exportJSON()`, and its layout by VectorCraft's text crate in the form of the host's
+//! `exportJson()`, and its layout by VectorCraft's text crate in the form of the host's
 //! `layOut()`. Paper.js knows only part of VectorCraft's type controls, so reading text back starts
 //! from the object it was read from, and only what the script changed is written.
 //!
@@ -9,11 +9,15 @@
 //! `getStory()`), and each one is laid out from where the one before it ends. A story a script
 //! changed goes back whole into its first item ([`written`]), and the items it links make the
 //! thread, for the document to flow the story across them again.
+//!
+//! Gradients and patterns are in a text's own space here, and in the document in Paper.js, where
+//! they go along with the first item of their story ([`placed`]).
 
 use std::collections::{BTreeMap, HashMap};
 
 use craft_geom::{Affine, PathData, Point, Rect};
 use serde_json::{Map, Value as Json, json};
+use vectorcraft_color::Paint;
 use vectorcraft_doc::{
     Appearance, AppearanceItem, CharPosition, CharStyle, Composer, Document, JustificationOptions, Justify, NodeId, NodeKind, ParaDirection,
     ParaStyle, PathAlign, ScriptMetrics, TabAlign, TabStop, TextKind, TextObject, TextRun, VerticalAlign, text::INLINE_CHAR,
@@ -45,6 +49,12 @@ pub fn story_view(doc: &Document, id: NodeId, t: &TextObject) -> TextObject {
         view.set_paragraph_styles(vectorcraft_text::thread::story_paras(&frames, &[]));
     }
     view
+}
+
+/// Where the colors of the story of `t`, the text object `id`, are in the document: they go along
+/// with the first frame.
+pub fn story_placement(doc: &Document, id: NodeId, t: &TextObject) -> Affine {
+    thread(doc, id).and_then(|thread| text_of(doc, *thread.first()?)).unwrap_or(t).xf
 }
 
 /// The keys of the frames of the thread `id` is a frame of, for its JSON's `linked`.
@@ -160,7 +170,7 @@ pub fn class(t: &TextObject) -> &'static str {
     }
 }
 
-/// The properties of `t` as Paper.js's `exportJSON()` writes them, for `props`: the matrix, the
+/// The properties of `t` as Paper.js's `exportJson()` writes them, for `props`: the matrix, the
 /// text path and options of its kind, its runs and its paragraphs.
 pub fn properties(t: &TextObject, first: &[bool], props: &mut Map<String, Json>) {
     props.insert("matrix".into(), json!(t.xf.as_coeffs()));
@@ -205,16 +215,16 @@ pub fn properties(t: &TextObject, first: &[bool], props: &mut Map<String, Json>)
             props.insert("spacing".into(), json!(t.path_spacing));
         }
     }
-    story_properties(t, first, props);
+    story_properties(t, first, t.xf, props);
 }
 
-/// The story of `t` as Paper.js's `exportJSON()` writes it, for `props`: its runs and its
-/// paragraphs.
-pub fn story_properties(t: &TextObject, first: &[bool], props: &mut Map<String, Json>) {
+/// The story of `t` as Paper.js's `exportJson()` writes it, for `props`: its runs, whose
+/// colors are at `placement` in the document, and its paragraphs.
+pub fn story_properties(t: &TextObject, first: &[bool], placement: Affine, props: &mut Map<String, Json>) {
     let runs: Vec<Json> = t
         .runs
         .iter()
-        .zip(run_properties(t, first))
+        .zip(run_properties(t, first, placement))
         .map(|(run, mut run_props)| {
             run_props.insert("content".into(), json!(run.text));
             Json::Object(run_props)
@@ -227,14 +237,15 @@ pub fn story_properties(t: &TextObject, first: &[bool], props: &mut Map<String, 
 }
 
 /// The character properties of the runs of `t`, each with the auto leading of the paragraph it
-/// starts in, and whether it paints its stroke `first`. Their gradients fit the whole text.
-fn run_properties(t: &TextObject, first: &[bool]) -> Vec<Map<String, Json>> {
+/// starts in, and whether it paints its stroke `first`. Their gradients fit the whole text, whose
+/// space is at `placement` in the document.
+fn run_properties(t: &TextObject, first: &[bool], placement: Affine) -> Vec<Map<String, Json>> {
     let bounds = t.local_bounds();
     t.runs
         .iter()
         .zip(first.iter().chain(std::iter::repeat(&false)))
         .scan(0, |paragraph, (run, first)| {
-            let properties = char_properties(&run.style, t.para_at(*paragraph), *first, bounds);
+            let properties = char_properties(&run.style, t.para_at(*paragraph), *first, bounds, placement);
             *paragraph += run.text.matches('\n').count();
             Some(properties)
         })
@@ -243,8 +254,9 @@ fn run_properties(t: &TextObject, first: &[bool]) -> Vec<Map<String, Json>> {
 
 /// A text object from a Paper.js text item's JSON, and which of its runs paint their stroke first,
 /// starting from `before`, the object the item was read from, as [`unfolded`] has it: what Paper.js
-/// has no form for stays, and only what differs from what `before` reads as is written.
-pub fn text_object(json: &Json, before: Option<(&TextObject, &[bool])>) -> Result<(TextObject, Vec<bool>), Error> {
+/// has no form for stays, and only what differs from what `before` reads as is written. The colors
+/// are at `placement` in the document, the matrix of the story's first item, or else the item's own.
+pub fn text_object(json: &Json, before: Option<(&TextObject, &[bool])>, placement: Option<Affine>) -> Result<(TextObject, Vec<bool>), Error> {
     let props = json.get(1).and_then(Json::as_object).ok_or_else(|| Error::Script("not an item's JSON".into()))?;
     let mut t = before.map_or_else(|| TextObject::point(Point::ZERO, "", CharStyle::default()), |(before, _)| before.clone());
     let mut old = Map::new();
@@ -326,9 +338,10 @@ pub fn text_object(json: &Json, before: Option<(&TextObject, &[bool])>) -> Resul
         _ => t.kind = TextKind::Point,
     }
     let first;
+    let placement = placement.unwrap_or(xf);
     (t.runs, first) = match before {
-        Some((before, first)) => runs(props, &before.runs, &run_properties(before, first)),
-        None => runs(props, &[], &[]),
+        Some((before, first)) => runs(props, &before.runs, &run_properties(before, first, placement), placement),
+        None => runs(props, &[], &[], placement),
     };
     let old_paras = before.map(|(before, _)| before.paragraph_styles()).unwrap_or_default();
     let old_text = before.map(|(before, _)| before.plain_text()).unwrap_or_default();
@@ -340,8 +353,9 @@ pub fn text_object(json: &Json, before: Option<(&TextObject, &[bool])>) -> Resul
 
 /// The runs of a text item's JSON, and which paint their stroke first: those of `runs`, or one of
 /// `content` with the item's own character properties. Each starts from the old run that read as
-/// it does, or else from the one at its place, and inline objects keep their art in order.
-fn runs(props: &Map<String, Json>, old: &[TextRun], old_props: &[Map<String, Json>]) -> (Vec<TextRun>, Vec<bool>) {
+/// it does, or else from the one at its place, and inline objects keep their art in order. The
+/// colors are at `placement` in the document.
+fn runs(props: &Map<String, Json>, old: &[TextRun], old_props: &[Map<String, Json>], placement: Affine) -> (Vec<TextRun>, Vec<bool>) {
     let items: Vec<&Map<String, Json>> = match props.get("runs").and_then(Json::as_array) {
         Some(runs) => runs.iter().filter_map(Json::as_object).collect(),
         None => vec![props],
@@ -369,9 +383,9 @@ fn runs(props: &Map<String, Json>, old: &[TextRun], old_props: &[Map<String, Jso
         let index = reading.get(&Json::Object(now.clone()).to_string()).copied().or(at_place).unwrap_or(0);
         let mut style = old.get(index).map(|run| run.style.clone()).unwrap_or_default();
         if let Some(was) = old_props.get(index) {
-            apply_char(&mut style, &now, was);
+            apply_char(&mut style, &now, was, placement);
         } else {
-            apply_char(&mut style, &now, &Map::new());
+            apply_char(&mut style, &now, &Map::new(), placement);
         }
         offset += content.len();
         // Each inline object is a run of its own:
@@ -412,9 +426,9 @@ fn paragraphs(props: &Map<String, Json>, old: &[ParaStyle], old_texts: &[&str], 
         .collect()
 }
 
-/// The character properties of `style` as Paper.js has them, its gradients fitted to `bounds`. Auto
-/// leading is the paragraph's.
-fn char_properties(style: &CharStyle, paragraph: &ParaStyle, first: bool, bounds: Rect) -> Map<String, Json> {
+/// The character properties of `style` as Paper.js has them, its gradients fitted to `bounds`,
+/// and its colors at `placement` in the document. Auto leading is the paragraph's.
+fn char_properties(style: &CharStyle, paragraph: &ParaStyle, first: bool, bounds: Rect, placement: Affine) -> Map<String, Json> {
     let mut props = Map::new();
     let (weight, slant) = font_face(&style.font_style);
     props.insert("fontFamily".into(), json!(style.font_family));
@@ -459,16 +473,39 @@ fn char_properties(style: &CharStyle, paragraph: &ParaStyle, first: bool, bounds
     props.insert("strikethrough".into(), json!(style.strikethrough));
     props.insert("fontFeatures".into(), font_features(&style.features));
     props.insert("fontVariations".into(), if style.font_axes.is_empty() { Json::Null } else { json!(style.font_axes) });
-    props.insert("fillColor".into(), color(&style.fill, Some(bounds)).unwrap_or(Json::Null));
+    props.insert("fillColor".into(), color(&placed(&style.fill, bounds, placement)).unwrap_or(Json::Null));
     let stroke_bounds = vectorcraft_doc::appearance::stroke_paint_bounds(bounds, style.stroke_width);
-    props.insert("strokeColor".into(), color(&style.stroke, Some(stroke_bounds)).unwrap_or(Json::Null));
+    props.insert("strokeColor".into(), color(&placed(&style.stroke, stroke_bounds, placement)).unwrap_or(Json::Null));
     props.insert("strokeWidth".into(), json!(style.stroke_width));
     props.insert("paintOrder".into(), json!(if first { "stroke" } else { "fill" }));
     props
 }
 
-/// The character properties of `now` that differ from `was` (what `style` read as) on `style`.
-fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, Json>) {
+/// `paint`, in a text's own space, as Paper.js has it: in the document, where `placement` puts that
+/// space. A gradient that fits the text is placed where it does, as Paper.js would fit it to the
+/// text's box in the document, which differs once the text is turned.
+fn placed(paint: &Paint, bounds: Rect, placement: Affine) -> Paint {
+    let mut paint = paint.clone();
+    if let Paint::Gradient(g) = &mut paint {
+        g.pin(bounds);
+    }
+    transformed(paint, placement)
+}
+
+fn transformed(mut paint: Paint, by: Affine) -> Paint {
+    match &mut paint {
+        Paint::Gradient(g) => g.transform(by),
+        Paint::Pattern { xf, .. } => *xf = by * *xf,
+        _ => {}
+    }
+    paint
+}
+
+/// The character properties of `now` that differ from `was` (what `style` read as) on `style`, the
+/// colors of both at `placement` in the document.
+fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, Json>, placement: Affine) {
+    // Without an inverse, the text shows nothing:
+    let back = if placement.determinant() == 0.0 { Affine::IDENTITY } else { placement.inverse() };
     let changed = |key: &str| now.get(key).filter(|v| Some(*v) != was.get(key));
     if let Some(family) = changed("fontFamily").and_then(Json::as_str) {
         style.font_family = family.to_owned();
@@ -532,10 +569,10 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
             variations.as_object().map_or_else(BTreeMap::new, |axes| axes.iter().filter_map(|(tag, v)| Some((tag.clone(), finite(v)?))).collect());
     }
     if let Some(fill) = changed_paint(now.get("fillColor"), was.get("fillColor")) {
-        style.fill = kept_paint(fill, Some(&style.fill), was.get("fillColor"));
+        style.fill = transformed(kept_paint(fill, Some(&style.fill), was.get("fillColor")), back);
     }
     if let Some(stroke) = changed_paint(now.get("strokeColor"), was.get("strokeColor")) {
-        style.stroke = kept_paint(stroke, Some(&style.stroke), was.get("strokeColor"));
+        style.stroke = transformed(kept_paint(stroke, Some(&style.stroke), was.get("strokeColor")), back);
     }
     if let Some(width) = changed("strokeWidth").and_then(finite) {
         style.stroke_width = width.max(0.0);

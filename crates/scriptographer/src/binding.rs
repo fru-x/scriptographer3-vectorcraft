@@ -1056,7 +1056,7 @@ fn apply_effect<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, arg
     match output.flatten() {
         Some(output) => {
             let paper = crate::paper(call)?;
-            method(call, &paper, "importJSON", &[Value::String(output.to_string())])
+            method(call, &paper, "importJson", &[Value::String(output.to_string())])
         }
         None => Ok(Value::Js(art.clone())),
     }
@@ -1078,7 +1078,7 @@ fn get_story<H: 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[Value<
         Some(node @ Node { kind: NodeKind::Text(t), .. }) => {
             let mut props = Map::new();
             let (story, first) = text::unfolded(&text::story_view(doc, id, t), &node.appearance);
-            text::story_properties(&story, &first, &mut props);
+            text::story_properties(&story, &first, text::story_placement(doc, id, t), &mut props);
             Some(Json::Object(props))
         }
         _ => None,
@@ -1153,7 +1153,7 @@ fn lay_out<H: Clone + 'static>(call: &mut dyn Call<H>, this: &Value<H>, args: &[
     let t = match args.first() {
         Some(Value::String(json)) => {
             let json = serde_json::from_str(json).map_err(|e| Error::Script(format!("layOut: {e}")))?;
-            text::text_object(&json, before.as_ref().map(|(t, first)| (t, first.as_slice())))?.0
+            text::text_object(&json, before.as_ref().map(|(t, first)| (t, first.as_slice())), None)?.0
         }
         _ => before.ok_or_else(|| Error::Script("layOut: no JSON, and no text object of that key".into()))?.0,
     };

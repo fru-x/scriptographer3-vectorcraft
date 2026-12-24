@@ -1,5 +1,5 @@
 //! The document as Paper.js sees it through its host: one record per child of a container
-//! (as columns), and each item's own content as Paper.js JSON (`importJSON` form).
+//! (as columns), and each item's own content as Paper.js JSON (`importJson` form).
 //!
 //! Layers, groups, paths, compound paths, text, symbol instances and images have Paper.js classes.
 //! Every other kind of object is a `HostItem`: Paper.js knows its bounds and attributes, never its
@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule, PathData, Rect};
 use serde_json::{Map, Value, json};
-use vectorcraft_color::{BlendMode, Color, GradientGeom, GradientKind, Paint};
+use vectorcraft_color::{BlendMode, Color, GradientKind, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{
     AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, StrokeAlign, SymbolBoxes, TextKind, TextObject,
@@ -583,13 +583,11 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
         props.insert("fillRule".into(), json!("evenodd"));
     }
     let appearance = &node.appearance;
-    // Gradients that fit the object fit the boxes the renderer gives them:
-    let bounds = node.geometric_bounds().unwrap_or(Rect::ZERO);
-    if let Some(color) = appearance.fill().and_then(|f| layer_color(&f.paint, f.opacity, Some(bounds))) {
+    if let Some(color) = appearance.fill().and_then(|f| layer_color(&f.paint, f.opacity)) {
         props.insert("fillColor".into(), color);
     }
     if let Some(stroke) = appearance.stroke()
-        && let Some(color) = layer_color(&stroke.paint, stroke.opacity, Some(stroke.paint_bounds(bounds)))
+        && let Some(color) = layer_color(&stroke.paint, stroke.opacity)
     {
         props.insert("strokeColor".into(), color);
         props.insert("strokeWidth".into(), json!(stroke.width));
@@ -632,44 +630,46 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
 /// The styles new art takes in the app, as a Paper.js project has them: `currentStyle`, what new
 /// items a script makes get, as in Scriptographer, where they took the document's current style,
 /// and `currentTextStyle`, what new text gets instead: a fill of `text_fill` without a stroke, as
-/// the Type tool's new type has. Gradients that fit their object have no art to fit yet.
+/// the Type tool's new type has.
 pub fn current_style(fill: &Paint, stroke: &Paint, stroke_width: f64, text_fill: &Paint) -> Value {
     json!({
-        "currentStyle": { "fillColor": color(fill, None), "strokeColor": color(stroke, None), "strokeWidth": stroke_width },
-        "currentTextStyle": { "fillColor": color(text_fill, None), "strokeColor": null },
+        "currentStyle": { "fillColor": color(fill), "strokeColor": color(stroke), "strokeWidth": stroke_width },
+        "currentTextStyle": { "fillColor": color(text_fill), "strokeColor": null },
     })
 }
 
-/// The paint of a fill or stroke layer as a Paper.js colour: a solid colour's alpha is the layer's
-/// opacity, as the other hosts have it.
-fn layer_color(paint: &Paint, opacity: f32, bounds: Option<Rect>) -> Option<Value> {
+/// The paint of a fill or stroke layer as a Paper.js colour, its alpha the layer's opacity, as the
+/// other hosts have it.
+fn layer_color(paint: &Paint, opacity: f32) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, opacity)),
-        _ => color(paint, bounds),
+        _ => {
+            let mut value = color(paint)?;
+            if opacity < 1.0
+                && let Some(list) = value.as_array_mut()
+            {
+                list.push(json!(opacity));
+            }
+            Some(value)
+        }
     }
 }
 
-/// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, placed where it is or
-/// fitted to `bounds`, or a pattern, its definition by key and its matrix the paint's. Freeform
-/// gradients have no Paper.js form.
-pub(crate) fn color(paint: &Paint, bounds: Option<Rect>) -> Option<Value> {
+/// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, or a pattern, its
+/// definition by key and its matrix the paint's. A gradient that fits its object does so in
+/// Paper.js too. Freeform gradients have no Paper.js form.
+pub(crate) fn color(paint: &Paint) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, 1.0)),
         Paint::Gradient(g) if g.gradient.kind != GradientKind::Freeform => {
-            let geom = match g.geom {
-                Some(geom) => geom,
-                None => GradientGeom::fit(g.gradient.kind, bounds?, g.angle),
-            };
             let stops: Vec<Value> = g.gradient.stops.iter().map(|s| json!([solid(s.color, s.opacity), s.offset])).collect();
             let point = |p: craft_geom::Point| json!([p.x, p.y]);
-            Some(json!([
-                "gradient",
-                ["Gradient", stops, g.gradient.kind == GradientKind::Radial],
-                point(geom.start),
-                point(geom.end),
-                geom.focal.map(point),
-                geom.aspect
-            ]))
+            let gradient = json!(["Gradient", stops, g.gradient.kind == GradientKind::Radial]);
+            Some(match g.geom {
+                Some(geom) => json!(["gradient", gradient, point(geom.start), point(geom.end), geom.focal.map(point), geom.aspect]),
+                // Paper.js's angles are clockwise, and VectorCraft's counterclockwise:
+                None => json!(["gradient", gradient, 0.0 - g.angle, null, null, 1]),
+            })
         }
         Paint::Pattern { pattern, xf } => Some(json!(["pattern", [format!("@pattern/{pattern}")], xf.as_coeffs()])),
         _ => None,

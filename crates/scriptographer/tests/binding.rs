@@ -198,6 +198,80 @@ fn writes_guides_and_clip_masks<E: Engine>() {
     assert_eq!(is(&children[0]), (false, true));
 }
 
+/// Paper.js keeps the fill and stroke of a mask without drawing them, and VectorCraft would draw
+/// them: a mask a script makes, of any kind of path, there or new, goes in without them. A mask
+/// the document paints keeps its paint.
+fn masks_a_script_makes_paint_nothing<E: Engine>() {
+    let (mut s, a, _) = document();
+    let paints = |s: &Session, id| (node(s, id).appearance.fill_paint(), node(s, id).appearance.stroke_paint());
+    let was = paints(&s, a);
+    assert!(!was.0.is_none() && !was.1.is_none(), "it starts with both");
+    let mut runtime = Runtime::<E>::with_documents().unwrap();
+    let scope = runtime.create_scope(400.0, 300.0).unwrap();
+    let mut run = |s: &mut Session, code: &str| {
+        catch_up(s, &mut runtime, &scope);
+        runtime.execute(&scope, code).unwrap();
+        for patch in runtime.take_patches().unwrap() {
+            apply_patch(s, &patch.params).unwrap();
+        }
+    };
+    run(&mut s, "project.activeLayer.firstChild.clipMask = true");
+    assert_eq!(paints(&s, a), (Paint::None, Paint::None), "a mask paints nothing");
+    run(&mut s, "project.activeLayer.firstChild.position.x += 5");
+    assert_eq!(paints(&s, a), (Paint::None, Paint::None), "nor once it changes");
+    let mut painted = node(&s, a);
+    let mut appearance = (*painted.appearance).clone();
+    appearance.set_fill(was.0.clone());
+    painted.appearance = appearance.into();
+    apply_patch(&mut s, &json!({ "replace": [painted] })).unwrap();
+    run(&mut s, "project.activeLayer.firstChild.position.x += 5");
+    assert_eq!(paints(&s, a), (was.0.clone(), Paint::None), "a mask painted in the document keeps its fill");
+    run(
+        &mut s,
+        "var style = { fillColor: 'red', strokeColor: 'blue', clipMask: true }\n\
+         new Group([new Path({ segments: [[0, 0], [9, 0], [9, 9]], ...style })])\n\
+         new Group([Shape.circle({ center: [50, 50], radius: 9, ...style })])",
+    );
+    let groups = s.active().unwrap().doc.layers[0].children().unwrap()[2..].to_vec();
+    assert_eq!(groups.len(), 2);
+    for group in groups {
+        let mask = &group.children().unwrap()[0];
+        assert!(matches!(mask.kind, NodeKind::Path { clipping: true, .. }));
+        assert_eq!((mask.appearance.fill_paint(), mask.appearance.stroke_paint()), (Paint::None, Paint::None), "nor do new ones");
+    }
+}
+
+/// A group that clips by text, which Paper.js has no mask for, still does once a script changed the
+/// group and its children.
+fn a_group_clipped_by_text_stays_clipped<E: Engine>() {
+    let (mut s, a, _) = document();
+    let text = NodeId(s.execute("text.create", &json!({"x": 10, "y": 50, "text": "Mask", "size": 24})).unwrap()["id"].as_u64().unwrap());
+    s.edit("clip", |d, _| {
+        d.node_mut(text).unwrap().set_clipping_path(true);
+        let id = d.alloc_id();
+        d.wrap(&[a, text], |mut children| {
+            children.reverse();
+            Node::new(id, NodeKind::Group { children, clip: true })
+        })?;
+        Ok(())
+    })
+    .unwrap();
+    let group = |s: &Session| {
+        let layer = &s.active().unwrap().doc.layers[0];
+        layer.children().unwrap().iter().find(|child| matches!(child.kind, NodeKind::Group { .. })).unwrap().clone()
+    };
+    assert!(matches!(group(&s).kind, NodeKind::Group { clip: true, .. }));
+    run::<E>(
+        &mut s,
+        "var group = project.activeLayer.children.find(function(item) { return item.className === 'Group' })\n\
+         group.name = 'Clipped'\n\
+         group.addChild(new Path([[0, 0], [20, 40]]))",
+    );
+    let group = group(&s);
+    assert_eq!((group.name.as_deref(), group.children().unwrap().len()), (Some("Clipped"), 3), "the script's changes arrived");
+    assert!(matches!(group.kind, NodeKind::Group { clip: true, .. }), "and it still clips");
+}
+
 /// A clip mask on a child that isn't first clips by that child in the document, and the script's
 /// layer puts it first too, so a later write of the order doesn't bring the old first child back.
 fn clip_mask_on_a_later_child_clips_by_it<E: Engine>() {
@@ -1063,13 +1137,13 @@ fn reads_gradients<E: Engine>() {
         "for (var item of project.activeLayer.children) {\n\
              var color = item.fillColor\n\
              console.log(color.type, color.gradient.radial, color.origin, color.destination, color.highlight, color.aspect)\n\
-             console.log(color.gradient.stops.map(function(stop) { return stop.color.toCSS() + ' ' + stop.offset }).join(', '))\n\
+             console.log(color.gradient.stops.map(function(stop) { return stop.color.toCss() + ' ' + stop.offset }).join(', '))\n\
          }",
     );
     assert_eq!(
         output,
         [
-            "gradient false { x: 10, y: 20 } { x: 40, y: 20 } undefined 1",
+            "gradient false { x: 10, y: 20 } { x: 40, y: 20 } null 1",
             "rgb(255,0,0) 0, rgba(0,0,255,0.5) 1",
             "gradient true { x: 65, y: 20 } { x: 75, y: 20 } { x: 67, y: 21 } 0.5",
             "rgb(255,0,0) 0, rgba(0,0,255,0.5) 1",
@@ -1165,7 +1239,8 @@ fn changed_fitted_gradient_stays_fitted<E: Engine>() {
     assert_eq!((got.gradient.stops.len(), got.geom), (3, None), "with another stop it still fits its object");
 }
 
-/// A gradient a script makes is placed where the script puts it, and moves with its object.
+/// A gradient a script makes is placed where the script puts it, and one that fits its object still
+/// does so once the script moved it.
 fn writes_gradients<E: Engine>() {
     let (mut s, a, b) = document();
     fill(&mut s, b, gradient(GradientKind::Linear, None));
@@ -1183,8 +1258,63 @@ fn writes_gradients<E: Engine>() {
     let geom = GradientGeom { start: Point::new(20.0, 20.0), end: Point::new(30.0, 20.0), aspect: 1.0, focal: Some(Point::new(22.0, 21.0)) };
     assert_eq!(g.geom, Some(geom));
     let Paint::Gradient(g) = node(&s, b).appearance.fill_paint() else { panic!("a gradient") };
-    let geom = g.geom.expect("a moved gradient is placed, as after any move");
-    assert_eq!((geom.start, geom.end), (Point::new(150.0, 20.0), Point::new(180.0, 20.0)));
+    assert_eq!(g.geom, None, "it moves with its object");
+}
+
+/// A gradient that a script gives no place fits its object, at its angle, also on a stroke and as
+/// a swatch's. It keeps fitting an object that the script scales unevenly, and is placed where it
+/// was once the script turns the object.
+fn writes_fitted_gradients<E: Engine>() {
+    let (mut s, a, b) = document();
+    let fitted = |paint: Paint| match paint {
+        Paint::Gradient(g) => (g.gradient.kind, g.geom, g.angle),
+        _ => panic!("a gradient"),
+    };
+    run::<E>(
+        &mut s,
+        "var a = project.activeLayer.firstChild, b = project.activeLayer.lastChild\n\
+         a.fillColor = { gradient: ['red', 'blue'], angle: 90 }\n\
+         a.strokeColor = { gradient: { stops: ['red', 'blue'], radial: true } }\n\
+         b.fillColor = { swatch: new SwatchDefinition({ gradient: ['red', 'blue'] }) }",
+    );
+    assert_eq!(fitted(node(&s, a).appearance.fill_paint()), (GradientKind::Linear, None, -90.0), "clockwise in Paper.js");
+    assert_eq!(fitted(node(&s, a).appearance.stroke_paint()), (GradientKind::Radial, None, 0.0));
+    assert_eq!(fitted(node(&s, b).appearance.fill_paint()), (GradientKind::Linear, None, 0.0), "a swatch's too");
+    let output = run::<E>(
+        &mut s,
+        "var a = project.activeLayer.firstChild, b = project.activeLayer.lastChild\n\
+         console.log(a.fillColor.angle, a.fillColor.origin, a.fillColor.destination)\n\
+         a.scale(2, 1)\n\
+         a.fillColor.angle = 45\n\
+         b.rotate(90)",
+    );
+    assert_eq!(output, ["90 { x: 25, y: 10 } { x: 25, y: 30 }"]);
+    assert_eq!(fitted(node(&s, a).appearance.fill_paint()), (GradientKind::Linear, None, -45.0), "the angle changes alone");
+    let bounds = node(&s, b).geometric_bounds().unwrap();
+    let geom = fitted(node(&s, b).appearance.fill_paint()).1.expect("a turned gradient is placed");
+    assert!((geom.start.x - geom.end.x).abs() < 1e-9 && (geom.start.y - bounds.y0).abs() < 1e-9 && (geom.end.y - bounds.y1).abs() < 1e-9, "{geom:?}");
+}
+
+/// The alpha of a gradient is its layer's opacity, as a plain colour's is, wherever it is placed.
+fn gradient_alpha_is_the_layers_opacity<E: Engine>() {
+    let (mut s, a, b) = document();
+    run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         layer.firstChild.fillColor = { gradient: ['red', 'blue'], alpha: 0.5 }\n\
+         layer.lastChild.fillColor = { gradient: ['red', 'blue'], origin: [0, 0], destination: [10, 0], alpha: 0.25 }",
+    );
+    let opacity = |s: &Session, id| node(s, id).appearance.fill().unwrap().opacity;
+    assert_eq!((opacity(&s, a), opacity(&s, b)), (0.5, 0.25));
+    let output = run::<E>(
+        &mut s,
+        "var layer = project.activeLayer\n\
+         console.log(layer.firstChild.fillColor.alpha, layer.lastChild.fillColor.alpha)\n\
+         layer.firstChild.fillColor.gradient.stops[0].color = 'lime'\n\
+         layer.lastChild.fillColor = { gradient: ['red', 'blue'] }",
+    );
+    assert_eq!(output, ["0.5 0.25"]);
+    assert_eq!((opacity(&s, a), opacity(&s, b)), (0.5, 1.0), "a gradient without alpha is opaque");
 }
 
 /// A fitted gradient as the app's current fill is in `currentStyle`: a script reads it there, and
@@ -1206,7 +1336,7 @@ fn new_paths_take_a_current_fitted_gradient_fill<E: Engine>() {
         )
         .unwrap();
     for patch in runtime.take_patches().unwrap() {
-        s.execute("document.patch", &patch.params).unwrap();
+        apply_patch(&mut s, &patch.params).unwrap();
     }
     assert_eq!(runtime.take_output(), ["gradient"], "the fitted gradient is in currentStyle");
     let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
@@ -1532,7 +1662,7 @@ fn skipped_patterns_reload<E: Engine>() {
     );
     let st = s.active().unwrap();
     runtime.apply_ids(patch, &result, st.doc.clone(), st.selection.clone(), false).unwrap();
-    runtime.execute(&scope, "console.log(tiles.item.firstChild.fillColor.toCSS())").unwrap();
+    runtime.execute(&scope, "console.log(tiles.item.firstChild.fillColor.toCss())").unwrap();
     assert_eq!(runtime.take_output(), ["rgb(0,0,255)"], "and the script reads it");
 }
 
@@ -2335,7 +2465,7 @@ fn an_item_created_from_another_documents_item_does_not_take_its_extra_fill<E: E
     bind(&mut runtime, &scope, &s, first);
     runtime.execute(&scope, "globalThis.rectangle = paper.project.activeLayer.lastChild").unwrap();
     bind(&mut runtime, &scope, &s, second);
-    runtime.execute(&scope, "paper.project.activeLayer.importJSON(rectangle.exportJSON())").unwrap();
+    runtime.execute(&scope, "paper.project.activeLayer.importJson(rectangle.exportJson())").unwrap();
     apply_patches(&mut runtime, &mut s);
     let layer = s.documents()[1].doc.layers[0].children().unwrap().clone();
     assert_eq!(layer.len(), 2, "the import is new in the second document");
@@ -2831,8 +2961,18 @@ macro_rules! engine_tests {
             }
 
             #[test]
+            fn writes_fitted_gradients() {
+                super::writes_fitted_gradients::<$engine>();
+            }
+
+            #[test]
             fn color_alpha_is_the_layers_opacity() {
                 super::color_alpha_is_the_layers_opacity::<$engine>();
+            }
+
+            #[test]
+            fn gradient_alpha_is_the_layers_opacity() {
+                super::gradient_alpha_is_the_layers_opacity::<$engine>();
             }
 
             #[test]
@@ -3053,6 +3193,16 @@ macro_rules! engine_tests {
             #[test]
             fn writes_guides_and_clip_masks() {
                 super::writes_guides_and_clip_masks::<$engine>();
+            }
+
+            #[test]
+            fn masks_a_script_makes_paint_nothing() {
+                super::masks_a_script_makes_paint_nothing::<$engine>();
+            }
+
+            #[test]
+            fn a_group_clipped_by_text_stays_clipped() {
+                super::a_group_clipped_by_text_stays_clipped::<$engine>();
             }
 
             #[test]
