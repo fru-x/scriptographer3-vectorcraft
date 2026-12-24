@@ -569,10 +569,10 @@ fn apply_char(style: &mut CharStyle, now: &Map<String, Json>, was: &Map<String, 
             variations.as_object().map_or_else(BTreeMap::new, |axes| axes.iter().filter_map(|(tag, v)| Some((tag.clone(), finite(v)?))).collect());
     }
     if let Some(fill) = changed_paint(now.get("fillColor"), was.get("fillColor")) {
-        style.fill = transformed(kept_paint(fill, Some(&style.fill), was.get("fillColor")), back);
+        style.fill = transformed(kept_paint(fill, Some(&style.fill), was.get("fillColor"), None), back);
     }
     if let Some(stroke) = changed_paint(now.get("strokeColor"), was.get("strokeColor")) {
-        style.stroke = transformed(kept_paint(stroke, Some(&style.stroke), was.get("strokeColor")), back);
+        style.stroke = transformed(kept_paint(stroke, Some(&style.stroke), was.get("strokeColor"), None), back);
     }
     if let Some(width) = changed("strokeWidth").and_then(finite) {
         style.stroke_width = width.max(0.0);

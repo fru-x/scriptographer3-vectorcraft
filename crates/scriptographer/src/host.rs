@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule, PathData, Rect};
 use serde_json::{Map, Value, json};
-use vectorcraft_color::{BlendMode, Color, GradientKind, Paint};
+use vectorcraft_color::{BlendMode, Color, Freeform, GradientKind, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{
     AnchorRef, Document, ImageObject, LineCap, LineJoin, Node, NodeId, NodeKind, Scaling, Selection, StrokeAlign, SymbolBoxes, TextKind, TextObject,
@@ -583,11 +583,12 @@ fn style(node: &Node, props: &mut Map<String, Value>) {
         props.insert("fillRule".into(), json!("evenodd"));
     }
     let appearance = &node.appearance;
-    if let Some(color) = appearance.fill().and_then(|f| layer_color(&f.paint, f.opacity)) {
+    let bounds = || node.geometric_bounds().unwrap_or(Rect::ZERO);
+    if let Some(color) = appearance.fill().and_then(|f| layer_color(&f.paint, f.opacity, bounds)) {
         props.insert("fillColor".into(), color);
     }
     if let Some(stroke) = appearance.stroke()
-        && let Some(color) = layer_color(&stroke.paint, stroke.opacity)
+        && let Some(color) = layer_color(&stroke.paint, stroke.opacity, || stroke.paint_bounds(bounds()))
     {
         props.insert("strokeColor".into(), color);
         props.insert("strokeWidth".into(), json!(stroke.width));
@@ -639,12 +640,15 @@ pub fn current_style(fill: &Paint, stroke: &Paint, stroke_width: f64, text_fill:
 }
 
 /// The paint of a fill or stroke layer as a Paper.js colour, its alpha the layer's opacity, as the
-/// other hosts have it.
-fn layer_color(paint: &Paint, opacity: f32) -> Option<Value> {
+/// other hosts have it. A freeform gradient without points has those it gets on `bounds`.
+fn layer_color(paint: &Paint, opacity: f32, bounds: impl Fn() -> Rect) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, opacity)),
         _ => {
-            let mut value = color(paint)?;
+            let mut value = match paint {
+                Paint::Gradient(g) if g.gradient.kind == GradientKind::Freeform => freeform(&g.freeform_on(bounds())),
+                _ => color(paint)?,
+            };
             if opacity < 1.0
                 && let Some(list) = value.as_array_mut()
             {
@@ -657,7 +661,7 @@ fn layer_color(paint: &Paint, opacity: f32) -> Option<Value> {
 
 /// A paint as a Paper.js colour: a solid colour, a linear or radial gradient, or a pattern, its
 /// definition by key and its matrix the paint's. A gradient that fits its object does so in
-/// Paper.js too. Freeform gradients have no Paper.js form.
+/// Paper.js too. A freeform gradient without points has no Paper.js form.
 pub(crate) fn color(paint: &Paint) -> Option<Value> {
     match paint {
         Paint::Solid { color, .. } => Some(solid(*color, 1.0)),
@@ -671,9 +675,17 @@ pub(crate) fn color(paint: &Paint) -> Option<Value> {
                 None => json!(["gradient", gradient, 0.0 - g.angle, null, null, 1]),
             })
         }
+        Paint::Gradient(g) => g.freeform.as_ref().filter(|freeform| !freeform.points.is_empty()).map(freeform),
         Paint::Pattern { pattern, xf } => Some(json!(["pattern", [format!("@pattern/{pattern}")], xf.as_coeffs()])),
         _ => None,
     }
+}
+
+/// A freeform gradient as a Paper.js colour: `['freeform', [{ point, color, spread }, …], lines]`.
+fn freeform(freeform: &Freeform) -> Value {
+    let points: Vec<Value> =
+        freeform.points.iter().map(|p| json!({ "point": [p.at.x, p.at.y], "color": solid(p.color, p.opacity), "spread": p.spread })).collect();
+    json!(["freeform", points, freeform.lines])
 }
 
 /// A colour as a Paper.js colour, with `alpha` when it isn't opaque.

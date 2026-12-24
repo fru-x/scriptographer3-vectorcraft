@@ -6,7 +6,7 @@
 
 use craft_geom::Point;
 use serde_json::{Value, json};
-use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_color::{Color, Freeform, FreeformPoint, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{Composer, Justify, Node, NodeId, NodeKind, TabAlign, TextObject};
 use vectorcraft_engine::Session;
 use vectorcraft_scriptographer::host::{Columns, flags as host_flags};
@@ -630,6 +630,46 @@ fn text_gradients_go_along_with_the_text<E: Engine>() {
     assert_eq!(t.runs.last().unwrap().style.fill, fitted, "the rest still fits the text");
 }
 
+/// A freeform gradient in text goes along with it too: the points stay where they are in the text's
+/// own space, with the document's colors.
+fn freeform_gradients_go_along_with_the_text<E: Engine>() {
+    let (mut s, _, point, _) = document();
+    let cyan = Color::Cmyk { c: 0.8, m: 0.1, y: 0.0, k: 0.1 };
+    let points = [(5.0, -10.0), (60.0, -4.0)].map(|(x, y)| FreeformPoint::new(Point::new(x, y), cyan)).to_vec();
+    let mut paint = GradientPaint {
+        gradient: Gradient::new(GradientKind::Freeform, vec![]),
+        geom: None,
+        angle: 0.0,
+        swatch: None,
+        freeform: None,
+        contour: None,
+    };
+    paint.set_freeform(Freeform { points: points.clone(), ..Default::default() });
+    let mut n = node(&s, point);
+    if let NodeKind::Text(t) = &mut n.kind {
+        for run in &mut t.runs {
+            run.style.fill = Paint::Gradient(Box::new(paint.clone()));
+        }
+    }
+    apply_patch(&mut s, &json!({ "replace": [n] })).unwrap();
+    let at = text(&s, point).xf * points[0].at;
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var text = project.getItemByKey({})\nvar at = text.fillColor.points[0].point\n\
+             console.log(Math.round(at.x * 1e3), Math.round(at.y * 1e3))\ntext.rotate(90)",
+            point.0
+        ),
+    );
+    assert_eq!(output, [format!("{} {}", (at.x * 1e3).round(), (at.y * 1e3).round())], "in the document for scripts");
+    let t = text(&s, point);
+    assert_eq!(t.xf.as_coeffs()[..4], [0.0, 1.0, -1.0, 0.0], "the text turned");
+    let Paint::Gradient(g) = &t.runs[0].style.fill else { panic!("a gradient") };
+    for (now, was) in g.freeform.as_ref().unwrap().points.iter().zip(&points) {
+        assert!(now.at.distance(was.at) < 1e-6 && now.color == cyan, "{now:?}");
+    }
+}
+
 /// The colors of linked text go along with its first frame: whichever frame a script turns, the
 /// story keeps its text and its gradients, and each frame its share.
 fn gradients_of_linked_text_stay_when_a_frame_turns<E: Engine>() {
@@ -677,6 +717,11 @@ macro_rules! engine_tests {
             #[test]
             fn text_gradients_go_along_with_the_text() {
                 super::text_gradients_go_along_with_the_text::<$engine>();
+            }
+
+            #[test]
+            fn freeform_gradients_go_along_with_the_text() {
+                super::freeform_gradients_go_along_with_the_text::<$engine>();
             }
 
             #[test]

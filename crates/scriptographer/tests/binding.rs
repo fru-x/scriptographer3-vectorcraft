@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule, Point, Rect};
 use serde_json::{Value, json};
-use vectorcraft_color::{Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_color::{Color, Freeform, FreeformMode, FreeformPoint, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::TileType;
 use vectorcraft_doc::{AppearanceItem, FillLayer, ImageBlob, ImageObject, LinkInfo, LiveShape, Node, NodeId, NodeKind, StrokeAlign};
 use vectorcraft_engine::Session;
@@ -1293,6 +1293,104 @@ fn writes_fitted_gradients<E: Engine>() {
     let bounds = node(&s, b).geometric_bounds().unwrap();
     let geom = fitted(node(&s, b).appearance.fill_paint()).1.expect("a turned gradient is placed");
     assert!((geom.start.x - geom.end.x).abs() < 1e-9 && (geom.start.y - bounds.y0).abs() < 1e-9 && (geom.end.y - bounds.y1).abs() < 1e-9, "{geom:?}");
+}
+
+fn freeform(points: Vec<FreeformPoint>, lines: Vec<Vec<usize>>) -> Paint {
+    let mut paint = GradientPaint {
+        gradient: Gradient::new(GradientKind::Freeform, vec![]),
+        geom: None,
+        angle: 0.0,
+        swatch: None,
+        freeform: None,
+        contour: None,
+    };
+    paint.set_freeform(Freeform { points, lines, mode: FreeformMode::Lines });
+    Paint::Gradient(Box::new(paint))
+}
+
+fn freeform_of(paint: Paint) -> Freeform {
+    match paint {
+        Paint::Gradient(g) if g.gradient.kind == GradientKind::Freeform => g.freeform.expect("points"),
+        _ => panic!("a freeform gradient"),
+    }
+}
+
+/// Freeform gradients read as Paper.js has them: their points with color and spread, and their
+/// lines. One without points of its own has those the document draws it with.
+fn reads_freeform_gradients<E: Engine>() {
+    let (mut s, a, b) = document();
+    let mut points = vec![
+        FreeformPoint::new(Point::new(12.0, 14.0), Color::rgb(1.0, 0.0, 0.0)),
+        FreeformPoint::new(Point::new(30.0, 25.0), Color::rgb(0.0, 0.0, 1.0)),
+    ];
+    (points[1].opacity, points[1].spread) = (0.5, 0.25);
+    fill(&mut s, a, freeform(points, vec![vec![0, 1]]));
+    fill(&mut s, b, gradient(GradientKind::Freeform, None));
+    let output = run::<E>(
+        &mut s,
+        "var layer = project.activeLayer, color = layer.firstChild.fillColor\n\
+         console.log(color.type, JSON.stringify(color.lines))\n\
+         color.points.forEach(function(p) { console.log(p.point, p.color.toCss(), p.spread) })\n\
+         var item = layer.lastChild\n\
+         console.log(item.fillColor.type, item.fillColor.points.length > 1)\n\
+         console.log(item.fillColor.points.every(function(p) { return item.bounds.contains(p.point) }))",
+    );
+    assert_eq!(output, ["freeform [[0,1]]", "{ x: 12, y: 14 } rgb(255,0,0) 0", "{ x: 30, y: 25 } rgba(0,0,255,0.5) 0.25", "freeform true", "true"]);
+}
+
+/// Points go along with their object, and those a script doesn't recolor keep the document's
+/// colors, which Paper.js has no form for, also while the script adds and removes others.
+fn keeps_what_freeform_points_have_in_the_document<E: Engine>() {
+    let (mut s, a, b) = document();
+    let cyan = Color::Cmyk { c: 0.8, m: 0.1, y: 0.0, k: 0.1 };
+    let green = Color::Cmyk { c: 0.7, m: 0.0, y: 0.9, k: 0.0 };
+    let points = vec![FreeformPoint::new(Point::new(12.0, 14.0), cyan), FreeformPoint::new(Point::new(30.0, 25.0), green)];
+    fill(&mut s, a, freeform(points.clone(), vec![vec![0, 1]]));
+    let mut stops = gradient(GradientKind::Freeform, None);
+    if let Paint::Gradient(g) = &mut stops {
+        g.gradient.stops = vec![GradientStop::new(0.0, cyan), GradientStop::new(1.0, green)];
+    }
+    fill(&mut s, b, stops.clone());
+    let fill_of = |s: &Session, id| freeform_of(node(s, id).appearance.fill_paint());
+    run::<E>(&mut s, "project.activeLayer.children.forEach(function(item) { item.position.x += 100 })");
+    let moved = fill_of(&s, a);
+    assert_eq!(moved.points[0], FreeformPoint { at: Point::new(112.0, 14.0), ..points[0] });
+    assert_eq!((moved.points[1].color, &moved.lines, moved.mode), (green, &vec![vec![0, 1]], FreeformMode::Lines));
+    assert_eq!(node(&s, b).appearance.fill_paint(), stops, "points placed on each drawing still are");
+    run::<E>(&mut s, "project.activeLayer.lastChild.rotate(30)");
+    let placed = fill_of(&s, b).points;
+    assert_eq!((placed.first().unwrap().color, placed.last().unwrap().color), (cyan, green), "else, they keep the stops' colors");
+    run::<E>(
+        &mut s,
+        "var color = project.activeLayer.firstChild.fillColor, points = color.points.slice()\n\
+         points.unshift({ point: [120, 20], color: 'red', spread: 0.5 })\n\
+         color.points = points",
+    );
+    let colors: Vec<Color> = fill_of(&s, a).points.iter().map(|p| p.color).collect();
+    assert_eq!(colors, [Color::rgb(1.0, 0.0, 0.0), cyan, green], "only the new point has the script's color");
+}
+
+/// Scripts give new and old objects freeform gradients, whose alpha is the layer's opacity, and
+/// one without points paints nothing.
+fn writes_freeform_gradients<E: Engine>() {
+    let (mut s, a, b) = document();
+    run::<E>(
+        &mut s,
+        "var points = [{ point: [12, 14], color: 'red' }, { point: [30, 25], color: new Color(0, 0, 1, 0.5), spread: 0.25 }]\n\
+         var layer = project.activeLayer\n\
+         layer.firstChild.fillColor = { points: points, lines: [[0, 1], [1, 7]], alpha: 0.4 }\n\
+         layer.lastChild.fillColor = { points: [] }\n\
+         Path.rectangle({ point: [0, 0], size: [40, 40], strokeColor: { points: points }, strokeWidth: 4 })",
+    );
+    let fill = node(&s, a).appearance.fill().unwrap().clone();
+    let given = freeform_of(fill.paint);
+    assert_eq!(given.points.iter().map(|p| p.at).collect::<Vec<_>>(), [Point::new(12.0, 14.0), Point::new(30.0, 25.0)]);
+    assert_eq!((given.points[1].color, given.points[1].opacity, given.points[1].spread), (Color::rgb(0.0, 0.0, 1.0), 0.5, 0.25));
+    assert_eq!(given.lines, [[0, 1]], "without the line through a point that isn't there");
+    assert_eq!(fill.opacity, 0.4);
+    assert!(node(&s, b).appearance.fill_paint().is_none());
+    let added = s.active().unwrap().doc.layers[0].children().unwrap().last().unwrap().clone();
+    assert_eq!(freeform_of(added.appearance.stroke_paint()).points, given.points, "new objects and strokes too");
 }
 
 /// The alpha of a gradient is its layer's opacity, as a plain colour's is, wherever it is placed.
@@ -2968,6 +3066,21 @@ macro_rules! engine_tests {
             #[test]
             fn color_alpha_is_the_layers_opacity() {
                 super::color_alpha_is_the_layers_opacity::<$engine>();
+            }
+
+            #[test]
+            fn reads_freeform_gradients() {
+                super::reads_freeform_gradients::<$engine>();
+            }
+
+            #[test]
+            fn keeps_what_freeform_points_have_in_the_document() {
+                super::keeps_what_freeform_points_have_in_the_document::<$engine>();
+            }
+
+            #[test]
+            fn writes_freeform_gradients() {
+                super::writes_freeform_gradients::<$engine>();
             }
 
             #[test]

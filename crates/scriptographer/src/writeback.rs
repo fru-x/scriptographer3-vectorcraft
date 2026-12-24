@@ -10,9 +10,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use craft_geom::{Affine, Anchor, AnchorKind, FillRule, PathData, Point, SubPath};
+use craft_geom::{Affine, Anchor, AnchorKind, FillRule, PathData, Point, Rect, SubPath};
 use serde_json::{Map, Value as Json, json};
-use vectorcraft_color::{BlendMode, Color, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
+use vectorcraft_color::{BlendMode, Color, Freeform, FreeformPoint, Gradient, GradientGeom, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::pattern::{Overlap, PatternDef, TileType};
 use vectorcraft_doc::{
     Appearance, Dash, Document, ImageBlob, ImageObject, LayerColor, LineCap, LineJoin, LinkInfo, LiveShape, Node, NodeId, NodeKind, Scaling,
@@ -896,7 +896,7 @@ fn replaced<H: Clone + 'static>(
                         *shape = Some(Box::new(live));
                     }
                     let mut appearance = (*node.appearance).clone();
-                    apply_style(&mut appearance, &props, &before[1]);
+                    apply_style(&mut appearance, &props, &before[1], &|| node.geometric_bounds().unwrap_or(Rect::ZERO));
                     node.appearance = appearance.into();
                     apply_attributes(&mut node, &props, &before[1]);
                 }
@@ -1072,7 +1072,7 @@ pub fn apply(node: &mut Node, json: &Json, before: &Json) -> Result<(), Error> {
         *rule = fill_rule(&json[1]);
     }
     let mut appearance = (*node.appearance).clone();
-    apply_style(&mut appearance, props, &before_props);
+    apply_style(&mut appearance, props, &before_props, &|| node.geometric_bounds().unwrap_or(Rect::ZERO));
     node.appearance = appearance.into();
     apply_attributes(node, props, &before_props);
     Ok(())
@@ -1130,8 +1130,8 @@ fn apply_attributes(node: &mut Node, props: &Map<String, Json>, before: &Json) {
 
 /// The top fill and stroke and their order, where they differ from `before`. Paper.js doesn't draw
 /// those of a clip mask, and VectorCraft does: so a script gives a mask none, and one the document
-/// paints keeps its own.
-fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json) {
+/// paints keeps its own. `bounds` are those of the object as the script left it.
+fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &Json, bounds: &dyn Fn() -> Rect) {
     let changed = |key: &str| {
         let now = props.get(key).unwrap_or(&Json::Null);
         (now != before.get(key).unwrap_or(&Json::Null)).then_some(now)
@@ -1144,7 +1144,7 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
     // A colour's alpha is its layer's opacity, as the host gives it (`host::layer_color`):
     let alpha = |key: &str| color(key).filter(|color| Some(*color) != before.get(key)).and_then(alpha);
     if let Some(fill) = changed_paint(color("fillColor"), before.get("fillColor")) {
-        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), before.get("fillColor"));
+        let kept = kept_paint(fill, appearance.fill().map(|f| &f.paint), before.get("fillColor"), Some(bounds));
         appearance.set_fill(kept);
     }
     if let Some(alpha) = alpha("fillColor")
@@ -1153,7 +1153,9 @@ fn apply_style(appearance: &mut Appearance, props: &Map<String, Json>, before: &
         fill.opacity = alpha;
     }
     if let Some(stroke) = changed_paint(color("strokeColor"), before.get("strokeColor")) {
-        let kept = kept_paint(stroke, appearance.stroke().map(|s| &s.paint), before.get("strokeColor"));
+        let was = appearance.stroke();
+        let bounds = || was.map_or_else(bounds, |stroke| stroke.paint_bounds(bounds()));
+        let kept = kept_paint(stroke, was.map(|s| &s.paint), before.get("strokeColor"), Some(&bounds));
         appearance.set_stroke(kept);
     }
     if let Some(alpha) = alpha("strokeColor")
@@ -1225,12 +1227,29 @@ pub(crate) fn changed_paint(now: Option<&Json>, before: Option<&Json>) -> Option
 /// swatch link stays only while the stops stay as they are. Stops are kept only where the script left
 /// them at the same offset, and those of a gradient with more or fewer stops are all new. A gradient
 /// that fitted its object still does while it's placed as in `before`, the colour the script was
-/// given for `was`.
-pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>, before: Option<&Json>) -> Paint {
+/// given for `was`, and freeform points stay placed on each drawing while they are where an object
+/// of `bounds` gets them.
+pub(crate) fn kept_paint(now: Paint, was: Option<&Paint>, before: Option<&Json>, bounds: Option<&dyn Fn() -> Rect>) -> Paint {
     match (now, was) {
         (Paint::Gradient(mut new), Some(Paint::Gradient(old))) => {
             if new.gradient.kind != old.gradient.kind {
                 return Paint::Gradient(new);
+            }
+            if let Some(freeform) = &mut new.freeform {
+                let is_recolored = keep_point_colors(freeform, old, before);
+                let swatch = old.swatch.clone().filter(|_| !is_recolored);
+                let mut kept = GradientPaint { swatch, geom: None, ..(**old).clone() };
+                kept.set_freeform(std::mem::take(freeform));
+                // Points placed on each drawing stay so where they are what the object now gets:
+                let json = |freeform: &Freeform| json!(freeform.points);
+                if !is_recolored
+                    && !old.has_freeform_points()
+                    && let (Some(bounds), Some(freeform)) = (bounds, &kept.freeform)
+                    && is_close(&json(freeform), &json(&old.freeform_on(bounds())))
+                {
+                    return Paint::Gradient(old.clone());
+                }
+                return Paint::Gradient(Box::new(kept));
             }
             let json = |geom: &Option<GradientGeom>| serde_json::to_value(geom).unwrap_or_default();
             if old.geom.is_none()
@@ -1337,6 +1356,35 @@ pub(crate) fn is_same_affine(a: &Affine, b: &Affine) -> bool {
     a.as_coeffs().iter().zip(b.as_coeffs()).all(|(a, b)| (a - b).abs() <= 1e-9 * a.abs().max(1.0))
 }
 
+/// Gives the points of a script's `now` the colors they have in `old`, such as CMYK ones, where
+/// they still show the color the script was given for them, and `now` the way `old` is drawn. A
+/// point is that of its index in `old`, or else, as a script may add and remove some, the first one
+/// of its color. Says whether the colors changed.
+fn keep_point_colors(now: &mut Freeform, old: &GradientPaint, before: Option<&Json>) -> bool {
+    // Points that are placed on each drawing are colored along the gradient's stops:
+    let was = old.freeform.clone().filter(|freeform| !freeform.points.is_empty()).or_else(|| match before.and_then(paint) {
+        Some(Paint::Gradient(given)) => given.freeform.map(|mut given| {
+            given.recolor(&old.gradient);
+            given
+        }),
+        _ => None,
+    });
+    now.mode = old.freeform.as_ref().map_or_else(Default::default, |freeform| freeform.mode);
+    let was = was.map(|freeform| freeform.points).unwrap_or_default();
+    let mut is_recolored = now.points.len() != was.len();
+    for (i, point) in now.points.iter_mut().enumerate() {
+        let is_shown = |was: &&FreeformPoint| {
+            let shown = color(&crate::host::solid(was.color, was.opacity)).map(|(color, opacity)| json!([color, opacity]));
+            shown.is_some_and(|shown| is_close(&shown, &json!([point.color, point.opacity])))
+        };
+        match was.get(i).filter(is_shown).or_else(|| was.iter().find(is_shown)) {
+            Some(was) => (point.color, point.opacity) = (was.color, was.opacity),
+            None => is_recolored = true,
+        }
+    }
+    is_recolored
+}
+
 /// Are `a` and `b` the same, but for numbers within the precision of Paper.js's JSON?
 fn is_close(a: &Json, b: &Json) -> bool {
     match (a, b) {
@@ -1363,13 +1411,52 @@ fn matrix(json: &Json) -> Option<Affine> {
     Some(Affine::new(m.try_into().ok()?))
 }
 
-/// A Paper.js colour as a paint: a solid colour, a gradient (see [`gradient`]), a pattern (see
-/// [`pattern`]) or none. None when it has no VectorCraft form.
+/// A Paper.js colour as a paint: a solid colour, a gradient (see [`gradient`] and [`freeform`]), a
+/// pattern (see [`pattern`]) or none. None when it has no VectorCraft form.
 fn paint(json: &Json) -> Option<Paint> {
     match color_list(json) {
         Some(("gradient", _)) => gradient(json).map(|gradient| Paint::Gradient(Box::new(gradient))),
+        Some(("freeform", components)) => freeform(components),
         Some(("pattern", components)) => pattern(components),
         _ => Some(color(json).map_or(Paint::None, |(color, _)| Paint::solid(color))),
+    }
+}
+
+/// The components of a Paper.js freeform gradient, `[[{ point, color, spread }, …], lines?]`, as a
+/// paint: none without points, as Paper.js then draws nothing. None for a broken point.
+fn freeform(components: &[Json]) -> Option<Paint> {
+    let list = |json: Option<&Json>| json.and_then(Json::as_array).cloned().unwrap_or_default();
+    let points: Vec<FreeformPoint> = list(components.first())
+        .iter()
+        .map(|entry| {
+            let (color, opacity) = color(entry.get("color")?)?;
+            let spread = entry.get("spread").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+            Some(FreeformPoint { opacity, spread, ..FreeformPoint::new(point(entry.get("point")?)?, color) })
+        })
+        .collect::<Option<_>>()?;
+    if points.is_empty() {
+        return Some(Paint::None);
+    }
+    let index = |json: &Json| json.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < points.len());
+    // Paper.js doesn't draw lines through points that aren't there:
+    let lines = list(components.get(1)).iter().filter_map(|line| line.as_array()?.iter().map(index).collect()).collect();
+    let mut paint = GradientPaint {
+        gradient: Gradient::new(GradientKind::Freeform, Vec::new()),
+        geom: None,
+        angle: 0.0,
+        swatch: None,
+        freeform: None,
+        contour: None,
+    };
+    paint.set_freeform(Freeform { points, lines, ..Default::default() });
+    Some(Paint::Gradient(Box::new(paint)))
+}
+
+/// A Paper.js point, `[x, y]`, also with its class in front.
+fn point(json: &Json) -> Option<Point> {
+    match classless(json.as_array()?, "Point") {
+        [x, y] => Some(Point::new(x.as_f64().filter(|n| n.is_finite())?, y.as_f64().filter(|n| n.is_finite())?)),
+        _ => None,
     }
 }
 
@@ -1405,13 +1492,7 @@ fn gradient(json: &Json) -> Option<GradientPaint> {
             Some(GradientStop { opacity, ..GradientStop::new(offset.clamp(0.0, 1.0) as f32, color) })
         })
         .collect();
-    let point = |i: usize| {
-        let xy = classless(points.get(i)?.as_array()?, "Point");
-        match xy {
-            [x, y] => Some(Point::new(x.as_f64().filter(|n| n.is_finite())?, y.as_f64().filter(|n| n.is_finite())?)),
-            _ => None,
-        }
-    };
+    let point = |i: usize| point(points.get(i)?);
     let aspect = points.get(3).and_then(Json::as_f64).filter(|a| a.is_finite() && *a > 0.0).unwrap_or(1.0);
     let geom = match points.get(1) {
         None | Some(Json::Null) => None,
@@ -1446,7 +1527,7 @@ fn alpha(json: &Json) -> Option<f32> {
     let component = |values: &[Json], i: usize| values.get(i).and_then(Json::as_f64).map_or(1.0, |alpha| alpha.clamp(0.0, 1.0) as f32);
     match color_list(json)? {
         ("gradient", values) => Some(component(values, 5)),
-        ("pattern", values) => Some(component(values, 2)),
+        ("freeform" | "pattern", values) => Some(component(values, 2)),
         _ => color(json).map(|(_, alpha)| alpha),
     }
 }
@@ -1594,7 +1675,7 @@ pub fn new_node(json: &Json) -> Result<Node, Error> {
                 *shape = Some(Box::new(live));
             }
             let mut appearance = (*node.appearance).clone();
-            apply_style(&mut appearance, props, &Json::Null);
+            apply_style(&mut appearance, props, &Json::Null, &|| node.geometric_bounds().unwrap_or(Rect::ZERO));
             node.appearance = appearance.into();
             node
         }
