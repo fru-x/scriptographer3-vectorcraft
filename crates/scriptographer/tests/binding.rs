@@ -2370,6 +2370,44 @@ fn reordered_effects_of_the_same_type_keep_what_they_drew<E: Engine>() {
     );
 }
 
+/// An effect whose parameters changed and that then swaps places doesn't take what a later
+/// effect matches exactly: that effect keeps its own `_input` and `_output`.
+fn changing_an_effect_and_swapping_keeps_the_other_effects_cache<E: Engine>() {
+    let (mut s, a, _) = document();
+    let drawn = |x: f64| {
+        serde_json::to_value(craft_geom::PathData::single(craft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(x, 0.0), Point::new(0.0, x)],
+            true,
+        )))
+        .unwrap()
+    };
+    let (first_output, second_output) = (drawn(10.0), drawn(20.0));
+    let mut object = s.execute("document.node", &json!({ "id": a.0 })).unwrap();
+    object["appearance"]["effects"] = json!([
+        { "id": "script.wobble", "params": { "amount": 1, "_input": "one", "_output": first_output.clone() }, "visible": true },
+        { "id": "script.wobble", "params": { "amount": 2, "_input": "two", "_output": second_output.clone() }, "visible": true },
+    ]);
+    apply_patch(&mut s, &json!({ "replace": [object] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var item = project.getItemByKey({})\n\
+             item.effects[1].parameters.amount = 5\n\
+             var effects = item.effects\n\
+             item.effects = [effects[1], effects[0]]\n\
+             console.log(item.effects[0].parameters.amount, item.effects[1].parameters.amount)",
+            a.0
+        ),
+    );
+    assert_eq!(output, ["5 1"], "the script sees its effects swapped");
+    let effects = node(&s, a).appearance.effects.clone();
+    assert_eq!(
+        (effects[1].id.as_str(), &effects[1].params["amount"], &effects[1].params["_input"], &effects[1].params["_output"]),
+        ("script.wobble", &json!(1), &json!("one"), &first_output)
+    );
+    assert_eq!((effects[0].id.as_str(), &effects[0].params["amount"], &effects[0].params["_input"]), ("script.wobble", &json!(5), &json!(null)));
+}
+
 /// Swapping a script effect with a raster effect keeps what the script effect drew: the
 /// raster doesn't change its input, so while its fingerprint is what it drew from, the app
 /// still draws its `_output`, also once no script runs to draw it again.
@@ -3417,6 +3455,11 @@ macro_rules! engine_tests {
             #[test]
             fn reordered_effects_of_the_same_type_keep_what_they_drew() {
                 super::reordered_effects_of_the_same_type_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn changing_an_effect_and_swapping_keeps_the_other_effects_cache() {
+                super::changing_an_effect_and_swapping_keeps_the_other_effects_cache::<$engine>();
             }
 
             #[test]
