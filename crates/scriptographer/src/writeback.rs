@@ -383,20 +383,113 @@ fn same_art(old: &Node, new: &Node) -> bool {
 }
 
 /// `new`, as Paper.js has the art, with what the script left as it was put back as the document had
-/// it: the art itself, or in a group the pieces it holds.
-fn kept_art(old: &Node, mut new: Node) -> Node {
+/// it: the art itself when it is the same, a piece whose geometry the script left as it was with
+/// only its changes applied to the document's own piece, or in a group the pieces it holds. A
+/// piece whose geometry changed — moved, swapped with another or replaced — goes back as `new` is.
+fn kept_art(old: &Node, new: Node) -> Node {
     if same_art(old, &new) {
         return old.clone();
     }
-    if let (NodeKind::Group { children: old, .. }, NodeKind::Group { children: new, .. }) = (&old.kind, &mut new.kind) {
-        *new = kept_pieces(old, std::mem::take(new));
+    if let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &new.kind) {
+        if old_children.iter().filter(|piece| tree_json(piece).is_some()).count() != new_children.len() {
+            return new;
+        }
+        let mut kept = old.clone();
+        if let (Some(before), Some(after)) = (tree_json(old), tree_json(&new)) {
+            let props = after.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
+            let before_props = before.get(1).cloned().unwrap_or(Json::Null);
+            apply_attributes(&mut kept, &props, &before_props);
+        }
+        copy_piece_flags(&mut kept, &new);
+        if let NodeKind::Group { children, .. } = &mut kept.kind {
+            *children = kept_pieces(old_children, new_children.clone());
+        }
+        return kept;
     }
-    new
+    // Pieces line up by place alone, so a changed piece takes the document's own only where
+    // its geometry is still the one at that place: applying another piece's changes over it
+    // would keep the wrong piece's fills and strokes under it.
+    if !same_geometry(old, &new) {
+        return new;
+    }
+    let (Some(before), Some(after)) = (tree_json(old), tree_json(&new)) else {
+        return new;
+    };
+    let mut kept = old.clone();
+    let applied = match after.get(0).and_then(Json::as_str) {
+        Some("Path") | Some("CompoundPath") => apply(&mut kept, &after, &before).is_ok(),
+        Some("SymbolItem") => {
+            let props = after.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
+            if let NodeKind::SymbolInstance { symbol, xf } = &mut kept.kind
+                && let Some((now, matrix)) = instance(&props)
+            {
+                *symbol = now;
+                if !is_same_affine(&matrix, xf) {
+                    *xf = matrix;
+                }
+            }
+            let before_props = before.get(1).cloned().unwrap_or(Json::Null);
+            apply_attributes(&mut kept, &props, &before_props);
+            true
+        }
+        _ => return new,
+    };
+    if !applied {
+        return new;
+    }
+    copy_piece_flags(&mut kept, &new);
+    kept
+}
+
+/// Is `new` at the same place with the same geometry as `old`, as Paper.js shows both: the same
+/// path or compound path, or the same symbol instance in the same place.
+fn same_geometry(old: &Node, new: &Node) -> bool {
+    let geometry = |node: &Node| match &node.kind {
+        NodeKind::Path { path, .. } => Some(path.clone()),
+        NodeKind::Compound { children, .. } => {
+            let mut subpaths = Vec::new();
+            for child in children {
+                subpaths.extend(child.path_data()?.subpaths.iter().cloned());
+            }
+            Some(PathData::new(subpaths))
+        }
+        _ => None,
+    };
+    match (geometry(old), geometry(new)) {
+        (Some(old), Some(new)) => is_same_path(&old, &new),
+        _ => match (&old.kind, &new.kind) {
+            (NodeKind::SymbolInstance { symbol: a, xf: x }, NodeKind::SymbolInstance { symbol: b, xf: y }) => a == b && is_same_affine(x, y),
+            _ => false,
+        },
+    }
+}
+
+/// The name, visibility, locking, clipping and guide `new` carries, which `apply()` doesn't
+/// write, on the piece `kept` was applied to.
+fn copy_piece_flags(kept: &mut Node, new: &Node) {
+    kept.name = new.name.clone();
+    kept.visible = new.visible;
+    kept.locked = new.locked;
+    match (&mut kept.kind, &new.kind) {
+        (NodeKind::Path { clipping, guide, .. }, NodeKind::Path { clipping: new_clipping, guide: new_guide, .. }) => {
+            *clipping = *new_clipping;
+            *guide = *new_guide;
+        }
+        (
+            NodeKind::Group { clip, .. } | NodeKind::Layer { clip, .. },
+            NodeKind::Group { clip: new_clip, .. } | NodeKind::Layer { clip: new_clip, .. },
+        ) => {
+            *clip = *new_clip;
+        }
+        _ => {}
+    }
 }
 
 /// The pieces `new` of a tile or a group with what the script left as it was put back, and with the
 /// pieces of `old` Paper.js has no class for, which it never saw, at their place. Only while the
-/// others line up one by one: with pieces added or removed, all of them are the new ones.
+/// others line up one by one: with pieces added or removed, all of them are the new ones. Pieces
+/// are lined up by place, so [`kept_art`] applies a changed piece to the document's own only
+/// where its geometry is unchanged there.
 fn kept_pieces(old: &[Arc<Node>], new: Vec<Arc<Node>>) -> Vec<Arc<Node>> {
     let is_shown = |piece: &Arc<Node>| tree_json(piece).is_some();
     if old.iter().filter(|piece| is_shown(piece)).count() != new.len() {

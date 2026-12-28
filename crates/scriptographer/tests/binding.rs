@@ -1660,6 +1660,134 @@ fn sizing_a_pattern_keeps_the_art_it_did_not_touch<E: Engine>() {
     assert_eq!(fills(&s), [extra, top], "the art the script did not touch is the art it was");
 }
 
+/// Changing a piece of a pattern's art goes back to it with what Paper.js can't show kept: the
+/// extra fill under the piece a script recolours stays under its new fill.
+fn changing_pattern_art_keeps_the_extra_fill_paper_js_does_not_show<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let top = {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let mut art = (*pattern.art[0]).clone();
+        let top = art.appearance.fill_paint();
+        let mut appearance = (*art.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        art.appearance = appearance.into();
+        apply_patch(&mut s, &json!({ "patterns": [{ "name": "Tiles", "art": [art] }] })).unwrap();
+        top
+    };
+    let fills = |s: &Session| {
+        s.active().unwrap().doc.pattern("Tiles").unwrap().art[0]
+            .appearance
+            .items
+            .iter()
+            .filter_map(|i| if let AppearanceItem::Fill(f) = i { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&s), [extra.clone(), top], "the extra fill is there before the script runs");
+    run::<E>(&mut s, "var pattern = project.activeLayer.firstChild.fillColor.pattern\npattern.item.firstChild.fillColor = 'red'");
+    assert_eq!(fills(&s), [extra, Paint::solid(Color::rgb(1.0, 0.0, 0.0))], "the recoloured piece keeps its extra fill under its new fill");
+}
+
+/// Swapping two pieces of a pattern's art does not keep the extra fill of the piece that was at
+/// a place under the piece that took it: each swapped piece goes back as Paper.js has it.
+fn swapped_pattern_pieces_go_back_as_paper_js_has_them<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    fill(&mut s, b, Paint::solid(Color::rgb(0.0, 1.0, 0.0)));
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let with_extra = |mut piece: Node| {
+        let top = piece.appearance.fill_paint();
+        let mut appearance = (*piece.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        piece.appearance = appearance.into();
+        (piece, top)
+    };
+    let (first, first_top) = {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        with_extra((*pattern.art[0]).clone())
+    };
+    let (mut second, second_top) = with_extra(node(&s, b));
+    second.id = NodeId(9100);
+    apply_patch(&mut s, &json!({ "patterns": [{ "name": "Tiles", "art": [first, second] }] })).unwrap();
+    let fills = |s: &Session, i: usize| {
+        s.active().unwrap().doc.pattern("Tiles").unwrap().art[i]
+            .appearance
+            .items
+            .iter()
+            .filter_map(|item| if let AppearanceItem::Fill(f) = item { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    let bounds = |s: &Session| {
+        let art = &s.active().unwrap().doc.pattern("Tiles").unwrap().art;
+        [art[0].geometric_bounds().unwrap(), art[1].geometric_bounds().unwrap()]
+    };
+    assert_eq!(fills(&s, 0), [extra.clone(), first_top.clone()], "both pieces have an extra fill before the script runs");
+    assert_eq!(fills(&s, 1), [extra.clone(), second_top.clone()], "both pieces have an extra fill before the script runs");
+    let before = bounds(&s);
+    run::<E>(
+        &mut s,
+        "var item = project.activeLayer.firstChild.fillColor.pattern.item\n\
+         var first = item.firstChild, last = item.lastChild\n\
+         item.addChild(last)\n\
+         item.addChild(first)",
+    );
+    let after = bounds(&s);
+    assert_eq!((after[0], after[1]), (before[1], before[0]), "the pieces swapped places");
+    assert_eq!(fills(&s, 0), [second_top], "the piece that took this place keeps no extra fill of the one that was there");
+    assert_eq!(fills(&s, 1), [first_top], "the piece that took this place keeps no extra fill of the one that was there");
+}
+
+/// Replacing a piece of a pattern's art goes back as Paper.js has the new piece, with no extra
+/// fill of the piece it replaced under it.
+fn a_replaced_pattern_piece_keeps_no_extra_fill<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        let mut art = (*pattern.art[0]).clone();
+        let mut appearance = (*art.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra)));
+        art.appearance = appearance.into();
+        apply_patch(&mut s, &json!({ "patterns": [{ "name": "Tiles", "art": [art] }] })).unwrap();
+    }
+    run::<E>(
+        &mut s,
+        "var pattern = project.activeLayer.firstChild.fillColor.pattern\n\
+         pattern.item.firstChild.remove()\n\
+         pattern.item.addChild(new Path({ segments: [[0, 0], [20, 0], [10, 15]], closed: true, fillColor: 'lime' }))",
+    );
+    let art = &s.active().unwrap().doc.pattern("Tiles").unwrap().art[0];
+    assert_eq!(art.appearance.fill_paint(), Paint::solid(Color::rgb(0.0, 1.0, 0.0)), "the new piece's fill");
+    assert_eq!(fills(art), [Paint::solid(Color::rgb(0.0, 1.0, 0.0))], "the replaced piece's extra fill is not under it");
+    let bounds = art.geometric_bounds().unwrap();
+    assert_eq!((bounds.width(), bounds.height()), (20.0, 15.0), "the new piece where the script put it");
+}
+
+/// Changing a piece of a symbol's art goes back to it with what Paper.js can't show kept: the
+/// extra fill under the piece a script recolours stays under its new fill.
+fn changing_a_symbol_piece_keeps_the_extra_fill_paper_js_does_not_show<E: Engine>() {
+    let (mut s, a, _) = document();
+    symbols(&mut s, a);
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let mut art = (*s.active().unwrap().doc.symbol("Box").unwrap().art).clone();
+    let top = art.appearance.fill_paint();
+    {
+        let mut appearance = (*art.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        art.appearance = appearance.into();
+    }
+    apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
+    assert_eq!(fills(&s.active().unwrap().doc.symbol("Box").unwrap().art), [extra.clone(), top], "the extra fill is there before the script runs");
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.fillColor = 'red'");
+    assert_eq!(
+        fills(&s.active().unwrap().doc.symbol("Box").unwrap().art),
+        [extra, Paint::solid(Color::rgb(1.0, 0.0, 0.0))],
+        "the recoloured piece keeps its extra fill under its new fill"
+    );
+}
+
 /// Sizing a pattern writes its definition back whole, as Paper.js has the art: an image in the
 /// tile, which Paper.js never showed, stays as it was.
 fn sizing_a_pattern_keeps_the_image_it_did_not_touch<E: Engine>() {
@@ -3216,6 +3344,26 @@ macro_rules! engine_tests {
             #[test]
             fn sizing_a_pattern_keeps_the_art_it_did_not_touch() {
                 super::sizing_a_pattern_keeps_the_art_it_did_not_touch::<$engine>();
+            }
+
+            #[test]
+            fn changing_pattern_art_keeps_the_extra_fill_paper_js_does_not_show() {
+                super::changing_pattern_art_keeps_the_extra_fill_paper_js_does_not_show::<$engine>();
+            }
+
+            #[test]
+            fn swapped_pattern_pieces_go_back_as_paper_js_has_them() {
+                super::swapped_pattern_pieces_go_back_as_paper_js_has_them::<$engine>();
+            }
+
+            #[test]
+            fn a_replaced_pattern_piece_keeps_no_extra_fill() {
+                super::a_replaced_pattern_piece_keeps_no_extra_fill::<$engine>();
+            }
+
+            #[test]
+            fn changing_a_symbol_piece_keeps_the_extra_fill_paper_js_does_not_show() {
+                super::changing_a_symbol_piece_keeps_the_extra_fill_paper_js_does_not_show::<$engine>();
             }
 
             #[test]
