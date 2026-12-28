@@ -1097,12 +1097,37 @@ fn apply_attributes(node: &mut Node, props: &Map<String, Json>, before: &Json) {
     if !is_close(list, before.get("effects").unwrap_or(&Json::Null)) {
         let mut appearance = (*node.appearance).clone();
         let mut list: Vec<_> = list.as_array().into_iter().flatten().filter_map(effects::effect).collect();
-        // What a script keeps in its effect stays with the effect where it was:
-        for (effect, before) in list.iter_mut().zip(&appearance.effects) {
-            if effect.id == before.id
-                && let (Some(params), Some(kept)) = (effect.params.as_object_mut(), before.params.as_object())
-            {
+        // What a script keeps in its effect stays with that effect, wherever it now is, matched
+        // in two passes: first every effect with the same id and the same parameters of its own
+        // (the ones the script sets, without the kept ones), then the remaining ones with the
+        // one at their place with the same id, so an effect whose parameters changed in place
+        // keeps what it drew and can't take what a later effect matches exactly:
+        let given = |params: &Json| match params.as_object() {
+            Some(map) => Json::Object(map.iter().filter(|(key, _)| !key.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())).collect()),
+            None => params.clone(),
+        };
+        let restore = |effect: &mut vectorcraft_doc::Effect, before: &vectorcraft_doc::Effect| {
+            if let (Some(params), Some(kept)) = (effect.params.as_object_mut(), before.params.as_object()) {
                 params.extend(kept.iter().filter(|(key, _)| key.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())));
+            }
+        };
+        let mut previous: Vec<Option<&vectorcraft_doc::Effect>> = appearance.effects.iter().map(Some).collect();
+        let mut matched = vec![false; list.len()];
+        for (index, effect) in list.iter_mut().enumerate() {
+            if let Some(at) = previous
+                .iter()
+                .position(|before| before.is_some_and(|before| before.id == effect.id && is_close(&given(&before.params), &given(&effect.params))))
+                && let Some(before) = previous[at].take()
+            {
+                restore(effect, before);
+                matched[index] = true;
+            }
+        }
+        for (index, effect) in list.iter_mut().enumerate() {
+            if !matched[index]
+                && let Some(before) = previous.get(index).and_then(|before| *before).filter(|before| before.id == effect.id)
+            {
+                restore(effect, before);
             }
         }
         appearance.effects = list;
