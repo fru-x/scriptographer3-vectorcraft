@@ -2288,6 +2288,127 @@ fn script_effects_keep_what_they_drew<E: Engine>() {
     assert_eq!(effects[1].id, "path.offsetPath");
 }
 
+/// Reordering an item's script effects keeps what each one drew with it: the private
+/// `_input`/`_output` follow the effect to its new place, not the place it had.
+fn reordered_script_effects_keep_what_they_drew<E: Engine>() {
+    let (mut s, a, _) = document();
+    let drawn = |x: f64| {
+        serde_json::to_value(craft_geom::PathData::single(craft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(x, 0.0), Point::new(0.0, x)],
+            true,
+        )))
+        .unwrap()
+    };
+    let (first_input, first_output) = ("first-input", drawn(10.0));
+    let (second_input, second_output) = ("second-input", drawn(20.0));
+    let mut object = s.execute("document.node", &json!({ "id": a.0 })).unwrap();
+    object["appearance"]["effects"] = json!([
+        { "id": "script.first", "params": { "amount": 1, "_input": first_input, "_output": first_output.clone() }, "visible": true },
+        { "id": "script.second", "params": { "amount": 2, "_input": second_input, "_output": second_output.clone() }, "visible": true },
+    ]);
+    apply_patch(&mut s, &json!({ "replace": [object] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var item = project.getItemByKey({})\n\
+             var effects = item.effects\n\
+             item.effects = [effects[1], effects[0]]\n\
+             console.log(item.effects[0].type, item.effects[1].type)",
+            a.0
+        ),
+    );
+    assert_eq!(output, ["second first"], "the script sees its effects reordered");
+    let effects = node(&s, a).appearance.effects.clone();
+    assert_eq!(effects.len(), 2);
+    assert_eq!(
+        (effects[0].id.as_str(), &effects[0].params["amount"], &effects[0].params["_input"], &effects[0].params["_output"]),
+        ("script.second", &json!(2), &json!(second_input), &second_output)
+    );
+    assert_eq!(
+        (effects[1].id.as_str(), &effects[1].params["amount"], &effects[1].params["_input"], &effects[1].params["_output"]),
+        ("script.first", &json!(1), &json!(first_input), &first_output)
+    );
+}
+
+/// Two effects of the same type share its id: swapping them keeps each one's cache with
+/// its own parameters, not with the other effect of the type.
+fn reordered_effects_of_the_same_type_keep_what_they_drew<E: Engine>() {
+    let (mut s, a, _) = document();
+    let drawn = |x: f64| {
+        serde_json::to_value(craft_geom::PathData::single(craft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(x, 0.0), Point::new(0.0, x)],
+            true,
+        )))
+        .unwrap()
+    };
+    let (first_output, second_output) = (drawn(10.0), drawn(20.0));
+    let mut object = s.execute("document.node", &json!({ "id": a.0 })).unwrap();
+    object["appearance"]["effects"] = json!([
+        { "id": "script.wobble", "params": { "amount": 1, "_input": "one", "_output": first_output.clone() }, "visible": true },
+        { "id": "script.wobble", "params": { "amount": 2, "_input": "two", "_output": second_output.clone() }, "visible": true },
+    ]);
+    apply_patch(&mut s, &json!({ "replace": [object] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var item = project.getItemByKey({})\n\
+             var effects = item.effects\n\
+             item.effects = [effects[1], effects[0]]\n\
+             console.log(item.effects[0].parameters.amount, item.effects[1].parameters.amount)",
+            a.0
+        ),
+    );
+    assert_eq!(output, ["2 1"], "the script sees its effects swapped");
+    let effects = node(&s, a).appearance.effects.clone();
+    assert_eq!(
+        (effects[0].id.as_str(), &effects[0].params["amount"], &effects[0].params["_input"], &effects[0].params["_output"]),
+        ("script.wobble", &json!(2), &json!("two"), &second_output)
+    );
+    assert_eq!(
+        (effects[1].id.as_str(), &effects[1].params["amount"], &effects[1].params["_input"], &effects[1].params["_output"]),
+        ("script.wobble", &json!(1), &json!("one"), &first_output)
+    );
+}
+
+/// Swapping a script effect with a raster effect keeps what the script effect drew: the
+/// raster doesn't change its input, so while its fingerprint is what it drew from, the app
+/// still draws its `_output`, also once no script runs to draw it again.
+fn swapping_a_script_effect_with_a_raster_effect_keeps_what_it_drew<E: Engine>() {
+    let (mut s, a, _) = document();
+    let triangle =
+        craft_geom::PathData::single(craft_geom::SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(0.0, 10.0)], true));
+    let output = serde_json::to_value(&triangle).unwrap();
+    let give = |s: &mut Session, effects: Value| {
+        let mut object = s.execute("document.node", &json!({ "id": a.0 })).unwrap();
+        object["appearance"]["effects"] = effects;
+        apply_patch(s, &json!({ "replace": [object] })).unwrap();
+    };
+    give(&mut s, json!([{ "id": "script.wobble", "params": { "amount": 1, "_output": output.clone() }, "visible": true }]));
+    let inputs = vectorcraft_effects::script::inputs(&node(&s, a));
+    assert_eq!(inputs.len(), 1, "the wobble has an input");
+    let input = inputs[0].fingerprint.clone();
+    give(&mut s, json!([{ "id": "script.wobble", "params": { "amount": 1, "_input": input.clone(), "_output": output.clone() }, "visible": true }]));
+    effect(&mut s, a, "stylize.dropShadow", json!({}), None);
+    let swapped = run::<E>(
+        &mut s,
+        &format!(
+            "var item = project.getItemByKey({})\n\
+             var effects = item.effects\n\
+             item.effects = [effects[1], effects[0]]\n\
+             console.log(item.effects[0].type, item.effects[1].type)",
+            a.0
+        ),
+    );
+    assert_eq!(swapped, ["stylize.dropShadow wobble"], "the script sees the effects swapped");
+    let n = node(&s, a);
+    let effects = n.appearance.effects.clone();
+    assert_eq!(effects.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["stylize.dropShadow", "script.wobble"]);
+    assert_eq!(effects[1].params["_input"], json!(input), "the wobble keeps the fingerprint it drew from");
+    assert_eq!(effects[1].params["_output"], output, "and what it drew");
+    let drawn = vectorcraft_effects::preview::drawn_art(&s.active().unwrap().doc.symbol_boxes(), &n).expect("the wobble still draws");
+    assert_eq!(drawn.geometric_bounds(), triangle.bounds(), "the object draws what the wobble drew");
+}
+
 /// A script effect's colour parameter reaches its `onApply()` as a colour Paper.js can set as a
 /// fill, whether it is the default (a hex string, or a Paper.js `Color`), a stored hex string or
 /// a stored colour object: the art's fill after the assignment is the colour drawn.
@@ -3286,6 +3407,21 @@ macro_rules! engine_tests {
             #[test]
             fn script_effects_keep_what_they_drew() {
                 super::script_effects_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn reordered_script_effects_keep_what_they_drew() {
+                super::reordered_script_effects_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn reordered_effects_of_the_same_type_keep_what_they_drew() {
+                super::reordered_effects_of_the_same_type_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn swapping_a_script_effect_with_a_raster_effect_keeps_what_it_drew() {
+                super::swapping_a_script_effect_with_a_raster_effect_keeps_what_it_drew::<$engine>();
             }
 
             #[test]
