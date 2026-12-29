@@ -1524,6 +1524,24 @@ fn writes_patterns<E: Engine>() {
     assert!(s.active().unwrap().doc.swatch_name_taken("New Pattern"), "it gets a swatch");
 }
 
+/// A new pattern whose art is a `Shape` with unequal corner radii, which no live shape is, arrives
+/// as a path of its outline, with its style.
+fn new_pattern_art_keeps_a_shape_with_unequal_corner_radii<E: Engine>() {
+    let (mut s, a, _) = document();
+    run::<E>(
+        &mut s,
+        "var shape = Shape.rectangle({ point: [0, 0], size: [20, 10], radius: [6, 3], insert: false, fillColor: 'red' })\n\
+         project.activeLayer.firstChild.fillColor = { pattern: new PatternDefinition(shape) }",
+    );
+    let new = s.active().unwrap().doc.pattern("New Pattern").unwrap().clone();
+    assert_eq!(new.art.len(), 1, "the new pattern is the document's");
+    assert!(new.art[0].live_shape().is_none() && new.art[0].path_data().is_some(), "its art is a path");
+    let bounds = new.art[0].geometric_bounds().unwrap();
+    assert!([bounds.x0, bounds.y0, bounds.x1 - 20.0, bounds.y1 - 10.0].iter().all(|d| d.abs() < 1e-9), "{bounds:?}");
+    assert_eq!(new.art[0].appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
+    assert_eq!(node(&s, a).appearance.fill_paint(), Paint::Pattern { pattern: "New Pattern".into(), xf: Affine::IDENTITY });
+}
+
 /// A swatch a script makes paints what refers to it in its color or gradient, also tinted and in a
 /// gradient's stop, and the script's other changes arrive with it.
 fn writes_colors_of_new_swatches<E: Engine>() {
@@ -3290,6 +3308,11 @@ macro_rules! engine_tests {
             #[test]
             fn writes_patterns() {
                 super::writes_patterns::<$engine>();
+            }
+
+            #[test]
+            fn new_pattern_art_keeps_a_shape_with_unequal_corner_radii() {
+                super::new_pattern_art_keeps_a_shape_with_unequal_corner_radii::<$engine>();
             }
 
             #[test]
