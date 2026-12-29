@@ -384,27 +384,36 @@ fn same_art(old: &Node, new: &Node) -> bool {
 
 /// `new`, as Paper.js has the art, with what the script left as it was put back as the document had
 /// it: the art itself when it is the same, a piece whose geometry the script left as it was with
-/// only its changes applied to the document's own piece, or in a group the pieces it holds. A
-/// piece whose geometry changed — moved, swapped with another or replaced — goes back as `new` is.
-fn kept_art(old: &Node, new: Node) -> Node {
+/// only its changes applied to the document's own piece, or in a group the pieces it holds,
+/// kept only when they line up with the same geometry. A piece whose geometry changed — moved,
+/// swapped with another or replaced — goes back as `new` is.
+fn kept_art(old: &Node, mut new: Node) -> Node {
     if same_art(old, &new) {
         return old.clone();
     }
-    if let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &new.kind) {
-        if old_children.iter().filter(|piece| tree_json(piece).is_some()).count() != new_children.len() {
-            return new;
+    if matches!(old.kind, NodeKind::Group { .. }) && matches!(new.kind, NodeKind::Group { .. }) {
+        // The document's group only where its pieces stayed where they were: a group a script
+        // swapped in or moved would otherwise keep the fills and mask of the group that was
+        // at its place while its pieces are the new ones.
+        if same_geometry(old, &new) {
+            let mut kept = old.clone();
+            if let (Some(before), Some(after)) = (tree_json(old), tree_json(&new)) {
+                let props = after.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
+                let before_props = before.get(1).cloned().unwrap_or(Json::Null);
+                apply_attributes(&mut kept, &props, &before_props);
+            }
+            copy_piece_flags(&mut kept, &new);
+            if let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &new.kind)
+                && let NodeKind::Group { children, .. } = &mut kept.kind
+            {
+                *children = kept_pieces(old_children, new_children.clone());
+            }
+            return kept;
         }
-        let mut kept = old.clone();
-        if let (Some(before), Some(after)) = (tree_json(old), tree_json(&new)) {
-            let props = after.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
-            let before_props = before.get(1).cloned().unwrap_or(Json::Null);
-            apply_attributes(&mut kept, &props, &before_props);
+        if let (NodeKind::Group { children: old_children, .. }, NodeKind::Group { children: new_children, .. }) = (&old.kind, &mut new.kind) {
+            *new_children = kept_pieces(old_children, std::mem::take(new_children));
         }
-        copy_piece_flags(&mut kept, &new);
-        if let NodeKind::Group { children, .. } = &mut kept.kind {
-            *children = kept_pieces(old_children, new_children.clone());
-        }
-        return kept;
+        return new;
     }
     // Pieces line up by place alone, so a changed piece takes the document's own only where
     // its geometry is still the one at that place: applying another piece's changes over it
@@ -418,16 +427,9 @@ fn kept_art(old: &Node, new: Node) -> Node {
     let mut kept = old.clone();
     let applied = match after.get(0).and_then(Json::as_str) {
         Some("Path") | Some("CompoundPath") => apply(&mut kept, &after, &before).is_ok(),
+        // The symbol and its matrix are the ones that were, as `same_geometry` checked them:
         Some("SymbolItem") => {
             let props = after.get(1).and_then(Json::as_object).cloned().unwrap_or_default();
-            if let NodeKind::SymbolInstance { symbol, xf } = &mut kept.kind
-                && let Some((now, matrix)) = instance(&props)
-            {
-                *symbol = now;
-                if !is_same_affine(&matrix, xf) {
-                    *xf = matrix;
-                }
-            }
             let before_props = before.get(1).cloned().unwrap_or(Json::Null);
             apply_attributes(&mut kept, &props, &before_props);
             true
@@ -442,25 +444,32 @@ fn kept_art(old: &Node, new: Node) -> Node {
 }
 
 /// Is `new` at the same place with the same geometry as `old`, as Paper.js shows both: the same
-/// path or compound path, or the same symbol instance in the same place.
+/// path or compound path, the same symbol instance in the same place, or a group whose pieces
+/// line up one by one with the same geometry as `old`'s.
 fn same_geometry(old: &Node, new: &Node) -> bool {
-    let geometry = |node: &Node| match &node.kind {
-        NodeKind::Path { path, .. } => Some(path.clone()),
-        NodeKind::Compound { children, .. } => {
-            let mut subpaths = Vec::new();
-            for child in children {
-                subpaths.extend(child.path_data()?.subpaths.iter().cloned());
-            }
-            Some(PathData::new(subpaths))
+    match (&old.kind, &new.kind) {
+        (NodeKind::Group { children: a, .. }, NodeKind::Group { children: b, .. }) => {
+            let shown: Vec<_> = a.iter().filter(|piece| tree_json(piece).is_some()).collect();
+            shown.len() == b.len() && shown.iter().zip(b.iter()).all(|(old, new)| same_geometry(old, new))
         }
-        _ => None,
-    };
-    match (geometry(old), geometry(new)) {
-        (Some(old), Some(new)) => is_same_path(&old, &new),
-        _ => match (&old.kind, &new.kind) {
-            (NodeKind::SymbolInstance { symbol: a, xf: x }, NodeKind::SymbolInstance { symbol: b, xf: y }) => a == b && is_same_affine(x, y),
-            _ => false,
-        },
+        (NodeKind::SymbolInstance { symbol: a, xf: x }, NodeKind::SymbolInstance { symbol: b, xf: y }) => a == b && is_same_affine(x, y),
+        _ => {
+            let geometry = |node: &Node| match &node.kind {
+                NodeKind::Path { path, .. } => Some(path.clone()),
+                NodeKind::Compound { children, .. } => {
+                    let mut subpaths = Vec::new();
+                    for child in children {
+                        subpaths.extend(child.path_data()?.subpaths.iter().cloned());
+                    }
+                    Some(PathData::new(subpaths))
+                }
+                _ => None,
+            };
+            match (geometry(old), geometry(new)) {
+                (Some(old), Some(new)) => is_same_path(&old, &new),
+                _ => false,
+            }
+        }
     }
 }
 

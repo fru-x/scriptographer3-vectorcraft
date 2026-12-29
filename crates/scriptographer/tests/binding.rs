@@ -1738,6 +1738,64 @@ fn swapped_pattern_pieces_go_back_as_paper_js_has_them<E: Engine>() {
     assert_eq!(fills(&s, 1), [first_top], "the piece that took this place keeps no extra fill of the one that was there");
 }
 
+/// Swapping two groups of a pattern's art does not leave the extra fill of the group that was
+/// at a place on the group that took it: each swapped group goes back as Paper.js has it.
+fn swapped_pattern_groups_go_back_as_paper_js_has_them<E: Engine>() {
+    let (mut s, a, b) = document();
+    patterns(&mut s, a, b);
+    fill(&mut s, b, Paint::solid(Color::rgb(0.0, 1.0, 0.0)));
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let first_child = {
+        let pattern = s.active().unwrap().doc.pattern("Tiles").unwrap().clone();
+        (*pattern.art[0]).clone()
+    };
+    let first_top = first_child.appearance.fill_paint();
+    let mut second_child = node(&s, b);
+    second_child.id = NodeId(9201);
+    let second_top = second_child.appearance.fill_paint();
+    let mut first_group = Node::group(NodeId(9200), vec![Arc::new(first_child)]);
+    {
+        let mut appearance = (*first_group.appearance).clone();
+        appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+        first_group.appearance = appearance.into();
+    }
+    let second_group = Node::group(NodeId(9202), vec![Arc::new(second_child)]);
+    apply_patch(&mut s, &json!({ "patterns": [{ "name": "Tiles", "art": [first_group, second_group] }] })).unwrap();
+    let group_fills = |s: &Session, i: usize| {
+        s.active().unwrap().doc.pattern("Tiles").unwrap().art[i]
+            .appearance
+            .items
+            .iter()
+            .filter_map(|item| if let AppearanceItem::Fill(f) = item { Some(f.paint.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    let group_child_top = |s: &Session, i: usize| {
+        let art = &s.active().unwrap().doc.pattern("Tiles").unwrap().art[i];
+        let NodeKind::Group { children, .. } = &art.kind else { panic!("a group") };
+        children[0].appearance.fill_paint()
+    };
+    let bounds = |s: &Session| {
+        let art = &s.active().unwrap().doc.pattern("Tiles").unwrap().art;
+        [art[0].geometric_bounds().unwrap(), art[1].geometric_bounds().unwrap()]
+    };
+    assert_eq!(group_fills(&s, 0), [extra], "the first group has an extra fill before the script runs");
+    assert!(group_fills(&s, 1).is_empty(), "the second group has none before the script runs");
+    let before = bounds(&s);
+    run::<E>(
+        &mut s,
+        "var item = project.activeLayer.firstChild.fillColor.pattern.item\n\
+         var first = item.firstChild, last = item.lastChild\n\
+         item.addChild(last)\n\
+         item.addChild(first)",
+    );
+    let after = bounds(&s);
+    assert_eq!((after[0], after[1]), (before[1], before[0]), "the groups swapped places");
+    assert_eq!(group_child_top(&s, 0), second_top, "the second group's piece is at the first place");
+    assert_eq!(group_child_top(&s, 1), first_top, "the first group's piece is at the second place");
+    assert!(group_fills(&s, 0).is_empty(), "no group keeps the extra fill of the group that was at its place");
+    assert!(group_fills(&s, 1).is_empty(), "the group that had the extra fill goes back as Paper.js has it, without it");
+}
+
 /// Replacing a piece of a pattern's art goes back as Paper.js has the new piece, with no extra
 /// fill of the piece it replaced under it.
 fn a_replaced_pattern_piece_keeps_no_extra_fill<E: Engine>() {
@@ -3354,6 +3412,11 @@ macro_rules! engine_tests {
             #[test]
             fn swapped_pattern_pieces_go_back_as_paper_js_has_them() {
                 super::swapped_pattern_pieces_go_back_as_paper_js_has_them::<$engine>();
+            }
+
+            #[test]
+            fn swapped_pattern_groups_go_back_as_paper_js_has_them() {
+                super::swapped_pattern_groups_go_back_as_paper_js_has_them::<$engine>();
             }
 
             #[test]
