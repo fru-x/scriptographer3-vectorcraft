@@ -379,6 +379,32 @@ fn clip_mask_on_a_child_that_is_not_a_path_moves_to_first<E: Engine>() {
     assert_eq!(output, ["group Inner 0"], "the script's group has the marked child first");
 }
 
+/// A `clipMask` the script sets on a child of a definition's art that isn't first puts that child
+/// first in the art the document writes, so the definition clips by it, as Paper.js does.
+fn clip_mask_on_a_later_child_of_a_definition_clips_by_it<E: Engine>() {
+    let (mut s, a, b) = document();
+    let first = node(&s, a);
+    let mut second = node(&s, b);
+    second.name = Some("Mask".into());
+    let art = Node::group(NodeId(9000), vec![Arc::new(first), Arc::new(second)]);
+    symbols(&mut s, a);
+    apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
+    let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, clip } = &before.kind else { panic!("the art is a group") };
+    assert!(!*clip && children.len() == 2, "the art has two pieces and clips by neither before the script runs");
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.children[1].clipMask = true");
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, clip } = &after.kind else { panic!("the art is still a group") };
+    assert!(*clip, "the art clips");
+    assert_eq!(children.len(), 2, "the art still has both pieces");
+    assert_eq!(children[0].name.as_deref(), Some("Mask"), "the marked child is first");
+    assert!(matches!(children[0].kind, NodeKind::Path { clipping: true, .. }), "and it is the clipping path");
+    assert!(
+        !matches!(children[1].kind, NodeKind::Path { clipping: true, .. }),
+        "the child that was first no longer clips"
+    );
+}
+
 /// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.
 fn writes_dashes<E: Engine>() {
     let (mut s, a, _) = document();
@@ -3751,6 +3777,11 @@ macro_rules! engine_tests {
             #[test]
             fn clip_mask_on_a_child_that_is_not_a_path_moves_to_first() {
                 super::clip_mask_on_a_child_that_is_not_a_path_moves_to_first::<$engine>();
+            }
+
+            #[test]
+            fn clip_mask_on_a_later_child_of_a_definition_clips_by_it() {
+                super::clip_mask_on_a_later_child_of_a_definition_clips_by_it::<$engine>();
             }
 
             #[test]
