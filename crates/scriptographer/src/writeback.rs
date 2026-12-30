@@ -531,11 +531,43 @@ fn copy_piece_flags(kept: &mut Node, new: &Node) {
 /// pieces of `old` Paper.js has no class for, which it never saw, at their place. Only while the
 /// others line up one by one: with pieces added or removed, all of them are the new ones. Pieces
 /// are lined up by place, so [`kept_art`] applies a changed piece to the document's own only
-/// where its geometry is unchanged there.
+/// where its geometry is unchanged there. A clip mask the script moved first in a definition's art
+/// ([`normalize_definition_clips`]) is lined up with the piece it was before the move, then stays
+/// first in the result, before pieces Paper.js can't show too.
 fn kept_pieces(old: &[Arc<Node>], new: Vec<Arc<Node>>) -> Vec<Arc<Node>> {
     let is_shown = |piece: &Arc<Node>| tree_json(piece).is_some();
-    if old.iter().filter(|piece| is_shown(piece)).count() != new.len() {
+    let shown: Vec<&Arc<Node>> = old.iter().filter(|piece| is_shown(piece)).collect();
+    if shown.len() != new.len() {
         return new;
+    }
+    let moved_mask = match new.first() {
+        Some(first) if matches!(&first.kind, NodeKind::Path { clipping: true, .. }) => (0..shown.len()).find(|&k| {
+            same_geometry(shown[k], first)
+                && (0..k).all(|i| same_geometry(shown[i], &new[i + 1]))
+                && (k + 1..shown.len()).all(|i| same_geometry(shown[i], &new[i]))
+        }),
+        _ => None,
+    };
+    if let Some(k) = moved_mask {
+        let mut new = new.into_iter();
+        let Some(mask) = new.next() else { return Vec::new() };
+        let mut out = Vec::with_capacity(old.len());
+        out.push(Arc::new(kept_art(shown[k], Arc::unwrap_or_clone(mask))));
+        let mut shown_index = 0;
+        for piece in old {
+            if !is_shown(piece) {
+                out.push(piece.clone());
+            } else if shown_index == k {
+                shown_index += 1;
+            } else {
+                match new.next() {
+                    Some(next) => out.push(Arc::new(kept_art(piece, Arc::unwrap_or_clone(next)))),
+                    None => out.push(piece.clone()),
+                }
+                shown_index += 1;
+            }
+        }
+        return out;
     }
     let mut new = new.into_iter();
     old.iter()
