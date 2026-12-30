@@ -136,6 +136,63 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
     Ok(out)
 }
 
+/// Moves a child a script marked with `clipMask` first in its group inside a definition's art in
+/// the script's groups, at any depth of the art, after the art was exported in its order. The top
+/// level of a pattern's art is left as it is: the document holds a pattern's pieces as a list,
+/// without a group that could clip.
+fn normalize_definition_clips<H: Clone + 'static>(call: &mut dyn Call<H>, container: &H, move_mask: bool) -> Result<(), Error> {
+    if !matches!(call.get(container, "className")?, Value::String(class) if class == "Group" || class == "Layer") {
+        return Ok(());
+    }
+    let children = object(call, container, "children")?;
+    let count = number(call.get(&children, "length")?) as usize;
+    let mut list = Vec::with_capacity(count);
+    for i in 0..count {
+        list.push(object(call, &children, &i.to_string())?);
+    }
+    for child in &list {
+        normalize_definition_clips(call, child, true)?;
+    }
+    if move_mask {
+        let mut mask = None;
+        for (i, child) in list.iter().enumerate() {
+            if matches!(call.get(child, "clipMask")?, Value::Bool(true)) {
+                mask = Some(i);
+                break;
+            }
+        }
+        if let Some(index) = mask.filter(|i| *i != 0) {
+            method(call, container, "insertChild", &[Value::Number(0.0), Value::Js(list[index].clone())])?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts the child a script marked with `clipMask` first in each group of a definition's art in the
+/// document, before pieces Paper.js can't show too, as the script's group has it. `json` is the
+/// art as exported before the script's groups were moved: its children are the pieces Paper.js
+/// shows, in the order of the result's shown pieces. Called on a symbol's art and on each piece of
+/// a pattern's art, whose top level is a list without a group that could clip.
+fn place_definition_masks(node: &mut Node, json: &Json) {
+    let (NodeKind::Group { children, .. } | NodeKind::Layer { children, .. }) = &mut node.kind else {
+        return;
+    };
+    let Some(json_children) = json.get(1).and_then(|props| props.get("children")).and_then(Json::as_array) else {
+        return;
+    };
+    let shown: Vec<usize> = children.iter().enumerate().filter_map(|(i, child)| tree_json(child).is_some().then_some(i)).collect();
+    for (&index, child_json) in shown.iter().zip(json_children) {
+        place_definition_masks(Arc::make_mut(&mut children[index]), child_json);
+    }
+    let mask = json_children.iter().position(|child| child.get(1).and_then(|props| props.get("clipMask")).and_then(Json::as_bool) == Some(true));
+    if let Some(&index) = mask.and_then(|position| shown.get(position))
+        && index != 0
+    {
+        let child = children.remove(index);
+        children.insert(0, child);
+    }
+}
+
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
 /// when they change nothing. `documents` are all the open documents by their uids: an item
 /// that arrives from one of them unchanged goes in as it was there ([`News::kept_moved_art`]).
@@ -340,11 +397,12 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
         let json = exported_paths(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
             let node = new_node(&json)?;
-            let art = match doc.symbols.iter().find(|symbol| symbol.name == name) {
+            let mut art = match doc.symbols.iter().find(|symbol| symbol.name == name) {
                 Some(symbol) if tree_json(&symbol.art).is_none() => kept_root_art(&symbol.art, &node).unwrap_or(node),
                 Some(symbol) => kept_art(&symbol.art, node),
                 None => node,
             };
+            place_definition_masks(&mut art, &json);
             symbols.push(json!({ "name": name, "art": node_json(&art)? }));
         } else if let Some(name) = key.strip_prefix("pattern/") {
             let existing = doc.pattern(name);
@@ -362,12 +420,18 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
                 node.transform(to_doc, Scaling { patterns: true, ..Scaling::default() });
                 new.push(Arc::new(node));
             }
-            let art = kept_pieces(old, new).iter().map(|piece| node_json(piece)).collect::<Result<Vec<_>, Error>>()?;
+            let mut kept = kept_pieces(old, new);
+            let shown: Vec<usize> = kept.iter().enumerate().filter_map(|(i, piece)| tree_json(piece).is_some().then_some(i)).collect();
+            for (&index, piece_json) in shown.iter().zip(&pieces) {
+                place_definition_masks(Arc::make_mut(&mut kept[index]), piece_json);
+            }
+            let art = kept.iter().map(|piece| node_json(piece)).collect::<Result<Vec<_>, Error>>()?;
             let mut entry = written_tiling(call, definition, existing, origin)?;
             entry.insert("name".into(), json!(name));
             entry.insert("art".into(), json!(art));
             patterns.push(Json::Object(entry));
         }
+        normalize_definition_clips(call, &item, key.starts_with("symbol/"))?;
     }
     Ok((patterns, symbols))
 }
