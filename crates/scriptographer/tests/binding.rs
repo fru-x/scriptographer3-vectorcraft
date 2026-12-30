@@ -1525,21 +1525,53 @@ fn writes_patterns<E: Engine>() {
 }
 
 /// A new pattern whose art is a `Shape` with unequal corner radii, which no live shape is, arrives
-/// as a path of its outline, with its style.
+/// as a path of its outline, with its style; also when it is inside a group of the art.
 fn new_pattern_art_keeps_a_shape_with_unequal_corner_radii<E: Engine>() {
-    let (mut s, a, _) = document();
+    let (mut s, a, b) = document();
     run::<E>(
         &mut s,
         "var shape = Shape.rectangle({ point: [0, 0], size: [20, 10], radius: [6, 3], insert: false, fillColor: 'red' })\n\
-         project.activeLayer.firstChild.fillColor = { pattern: new PatternDefinition(shape) }",
+         project.activeLayer.firstChild.fillColor = { pattern: new PatternDefinition(shape) }\n\
+         var grouped = Shape.rectangle({ point: [0, 0], size: [30, 20], radius: [4, 8], insert: false, fillColor: 'blue' })\n\
+         var art = new Group({ children: [new Group({ children: [grouped], insert: false })], insert: false })\n\
+         project.activeLayer.lastChild.fillColor = { pattern: new PatternDefinition(art) }",
     );
-    let new = s.active().unwrap().doc.pattern("New Pattern").unwrap().clone();
+    let doc = s.active().unwrap().doc.clone();
+    let new = doc.pattern("New Pattern").unwrap().clone();
     assert_eq!(new.art.len(), 1, "the new pattern is the document's");
     assert!(new.art[0].live_shape().is_none() && new.art[0].path_data().is_some(), "its art is a path");
     let bounds = new.art[0].geometric_bounds().unwrap();
     assert!([bounds.x0, bounds.y0, bounds.x1 - 20.0, bounds.y1 - 10.0].iter().all(|d| d.abs() < 1e-9), "{bounds:?}");
     assert_eq!(new.art[0].appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
     assert_eq!(node(&s, a).appearance.fill_paint(), Paint::Pattern { pattern: "New Pattern".into(), xf: Affine::IDENTITY });
+    let nested = doc.pattern("New Pattern 2").unwrap().clone();
+    assert_eq!(nested.art.len(), 1, "the grouped art is a piece");
+    let Some(group) = nested.art[0].children() else { panic!("the piece is the group") };
+    assert_eq!(group.len(), 1);
+    assert!(group[0].live_shape().is_none() && group[0].path_data().is_some(), "the shape inside the group is a path");
+    let bounds = group[0].geometric_bounds().unwrap();
+    assert!([bounds.x0, bounds.y0, bounds.x1 - 30.0, bounds.y1 - 20.0].iter().all(|d| d.abs() < 1e-9), "{bounds:?}");
+    assert_eq!(group[0].appearance.fill_paint(), Paint::solid(Color::rgb(0.0, 0.0, 1.0)));
+    assert_eq!(node(&s, b).appearance.fill_paint(), Paint::Pattern { pattern: "New Pattern 2".into(), xf: Affine::IDENTITY });
+}
+
+/// A new symbol whose art is a group holding a `Shape` with unequal corner radii, which no live
+/// shape is, arrives with the shape as a path of its outline, with its style.
+fn new_symbol_art_keeps_a_shape_with_unequal_corner_radii<E: Engine>() {
+    let (mut s, _, _) = document();
+    run::<E>(
+        &mut s,
+        "var shape = Shape.rectangle({ point: [0, 0], size: [20, 10], radius: [6, 3], insert: false, fillColor: 'red' })\n\
+         var art = new Group({ children: [shape], insert: false })\n\
+         new SymbolItem(new SymbolDefinition(art), [50, 50])",
+    );
+    let symbol = s.active().unwrap().doc.symbol("New Symbol").unwrap().clone();
+    let NodeKind::Group { children, .. } = &symbol.art.kind else { panic!("its art is a group") };
+    assert_eq!(children.len(), 1);
+    assert!(children[0].live_shape().is_none() && children[0].path_data().is_some(), "its art is a path");
+    let bounds = children[0].geometric_bounds().unwrap();
+    assert!([bounds.x0, bounds.y0, bounds.x1 - 20.0, bounds.y1 - 10.0].iter().all(|d| d.abs() < 1e-9), "{bounds:?}");
+    assert_eq!(children[0].appearance.fill_paint(), Paint::solid(Color::rgb(1.0, 0.0, 0.0)));
 }
 
 /// A swatch a script makes paints what refers to it in its color or gradient, also tinted and in a
@@ -3313,6 +3345,11 @@ macro_rules! engine_tests {
             #[test]
             fn new_pattern_art_keeps_a_shape_with_unequal_corner_radii() {
                 super::new_pattern_art_keeps_a_shape_with_unequal_corner_radii::<$engine>();
+            }
+
+            #[test]
+            fn new_symbol_art_keeps_a_shape_with_unequal_corner_radii() {
+                super::new_symbol_art_keeps_a_shape_with_unequal_corner_radii::<$engine>();
             }
 
             #[test]

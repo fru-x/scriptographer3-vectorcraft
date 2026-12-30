@@ -337,7 +337,7 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
     for definition in definitions {
         let Value::String(key) = call.get(definition, "key")? else { continue };
         let item = object(call, definition, "item")?;
-        let json = export(call, &item)?;
+        let json = exported_paths(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
             let node = new_node(&json)?;
             let art = match doc.symbols.iter().find(|symbol| symbol.name == name) {
@@ -634,12 +634,7 @@ fn container_node<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H, images: 
         node.locked = matches!(call.get(item, "locked")?, Value::Bool(true));
         return Ok((false, node));
     }
-    let mut json = export(call, item)?;
-    // A shape that no live shape is (a rectangle with elliptical corners) goes in as its path:
-    if json.get(0).and_then(Json::as_str) == Some("Shape") && json.get(1).and_then(Json::as_object).and_then(live_shape).is_none() {
-        let path = crate::handle(method(call, item, "toPath", &[Value::Bool(false)])?, "path")?;
-        json = export(call, &path)?;
-    }
+    let mut json = exported_item(call, item)?;
     let container = matches!(json.get(0).and_then(Json::as_str), Some("Group" | "Layer"));
     let mut clipped = false;
     if container && let Some(props) = json.get_mut(1).and_then(Json::as_object_mut) {
@@ -807,6 +802,61 @@ pub(crate) fn export<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Re
         }
         _ => json,
     })
+}
+
+/// The item's JSON as [`export`], or its path's when it is a `Shape` that no live shape is (a
+/// rectangle with elliptical corners), without going through its children.
+fn exported_item<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
+    let mut json = export(call, item)?;
+    shape_to_path(call, item, &mut json)?;
+    Ok(json)
+}
+
+/// The item's JSON as [`export`], with each `Shape` that no live shape is replaced by its path at
+/// any depth of its art.
+pub(crate) fn exported_paths<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H) -> Result<Json, Error> {
+    let mut json = export(call, item)?;
+    shape_paths(call, item, &mut json)?;
+    Ok(json)
+}
+
+/// Replaces `json`, the item's JSON, by its path's when the item is a `Shape` that no live shape
+/// is, and returns whether it did.
+fn shape_to_path<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H, json: &mut Json) -> Result<bool, Error> {
+    let is_pathless_shape =
+        json.get(0).and_then(Json::as_str) == Some("Shape") && json.get(1).and_then(Json::as_object).is_some_and(|props| live_shape(props).is_none());
+    if !is_pathless_shape {
+        return Ok(false);
+    }
+    let path = crate::handle(method(call, item, "toPath", &[Value::Bool(false)])?, "path")?;
+    *json = export(call, &path)?;
+    Ok(true)
+}
+
+/// Replaces, in `json`, the item and each child that is a `Shape` that no live shape is by its path,
+/// through the children of a container.
+fn shape_paths<H: Clone + 'static>(call: &mut dyn Call<H>, item: &H, json: &mut Json) -> Result<(), Error> {
+    if shape_to_path(call, item, json)? {
+        return Ok(());
+    }
+    let count = json.get(1).and_then(|props| props.get("children")).and_then(Json::as_array).map_or(0, Vec::len);
+    if count == 0 {
+        return Ok(());
+    }
+    let Value::Js(list) = call.get(item, "children")? else { return Ok(()) };
+    for i in 0..count {
+        let child_item = object(call, &list, &i.to_string())?;
+        let child = json
+            .get_mut(1)
+            .and_then(Json::as_object_mut)
+            .and_then(|props| props.get_mut("children"))
+            .and_then(Json::as_array_mut)
+            .and_then(|children| children.get_mut(i));
+        if let Some(child) = child {
+            shape_paths(call, &child_item, child)?;
+        }
+    }
+    Ok(())
 }
 
 /// A Paper.js object's own JSON, the scope's `exportJson()` parsed, its numbers rounded to 12 decimals: past
