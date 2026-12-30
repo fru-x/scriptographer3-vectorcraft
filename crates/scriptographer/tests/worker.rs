@@ -248,6 +248,42 @@ fn scripts_save_export_open_and_close_documents() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A document opened from a legacy `.drawcraft` file saves back to that same path with
+/// `project.save()` and no argument, as a `.vectorcraft` one does.
+#[test]
+fn a_script_saves_a_document_it_opened_from_a_drawcraft_file() {
+    let dir = std::env::temp_dir().join(format!("scriptographer-worker-legacy-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A document of another session's, saved and renamed to the legacy extension, for the script to open.
+    let mut other = session();
+    other.execute("file.saveAs", &json!({ "path": dir.join("legacy.vectorcraft") })).unwrap();
+    std::fs::rename(dir.join("legacy.vectorcraft"), dir.join("legacy.drawcraft")).unwrap();
+    let before = std::fs::read(dir.join("legacy.drawcraft")).unwrap();
+    let mut s = Session::new();
+    s.execute("document.open", &json!({ "path": dir.join("legacy.drawcraft") })).unwrap();
+    let worker = spawn();
+    send(
+        &s,
+        &worker,
+        Work::Execute(
+            "project.activeLayer.firstChild.fillColor = 'red';\n\
+             (async () => {\n\
+               await project.save()\n\
+               console.log(project.file.path.endsWith('legacy.drawcraft'), project.modified)\n\
+             })()"
+                .into(),
+        ),
+    );
+    let (output, error) = settle_output(&mut s, &worker);
+    assert_eq!(error, None);
+    assert_eq!(output, ["true false"], "it saved to its own legacy path and is no longer modified");
+    assert_ne!(std::fs::read(dir.join("legacy.drawcraft")).unwrap(), before, "saving wrote the change to its own file");
+    assert!(!s.active().unwrap().is_dirty(), "saved, so not modified");
+    let titles: Vec<String> = s.documents().iter().map(|d| d.title()).collect();
+    assert_eq!(titles, ["legacy.drawcraft"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A script that loops forever stops when the app interrupts it, as Stop does.
 #[test]
 fn an_endless_loop_stops_when_interrupted() {
