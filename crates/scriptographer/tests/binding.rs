@@ -517,6 +517,102 @@ fn moving_a_mask_in_a_definition_puts_it_before_an_image<E: Engine>() {
     assert_eq!(after_children[2].name.as_deref(), Some("Under"), "and the other path follows as it was");
 }
 
+/// A script that marks a mask and moves it too still keeps the image behind the mask and the
+/// sibling's extra fill.
+fn moving_a_mask_in_a_definition_also_moving_it_keeps_its_sibling_and_the_image<E: Engine>() {
+    let (mut s, a, b) = document();
+    let image = {
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let blob = ImageBlob::png(png);
+        let key = blob.content_key();
+        s.edit("Place a test image", |d, _| {
+            d.images.insert(key.clone(), blob);
+            Ok(())
+        })
+        .unwrap();
+        Node::new(
+            NodeId(9000),
+            NodeKind::Image(Box::new(ImageObject {
+                key,
+                width: 2,
+                height: 1,
+                xf: Affine::translate((5.0, 0.0)) * Affine::scale(5.0),
+                link: None,
+                placement: Default::default(),
+                pixels: None,
+            })),
+        )
+    };
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let mut under = node(&s, a);
+    under.name = Some("Under".into());
+    let top = under.appearance.fill_paint();
+    let mut appearance = (*under.appearance).clone();
+    appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+    under.appearance = appearance.into();
+    let mut mask = node(&s, b);
+    mask.name = Some("Mask".into());
+    let art = Node::group(NodeId(9001), vec![Arc::new(image), Arc::new(under), Arc::new(mask)]);
+    symbols(&mut s, a);
+    apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
+    run::<E>(
+        &mut s,
+        "var art = project.symbolDefinitions[0].item\n\
+         art.children[1].clipMask = true\n\
+         art.children[1].position.x += 5",
+    );
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, clip } = &after.kind else { panic!("the art is still a group") };
+    assert!(*clip, "the art clips");
+    assert_eq!(children.len(), 3, "the image and both paths are still in the art");
+    assert_eq!(children[0].name.as_deref(), Some("Mask"), "the mask is first, before the image");
+    assert!(matches!(children[0].kind, NodeKind::Path { clipping: true, .. }), "and it is the clipping path");
+    assert!(matches!(children[1].kind, NodeKind::Image(_)), "the image follows the mask");
+    assert_eq!(children[2].name.as_deref(), Some("Under"), "the sibling follows as it was");
+    assert_eq!(fills(&children[2]), [extra, top], "and keeps both fills even though the mask moved");
+}
+
+/// A mask that is a copy of its sibling in the same place keeps their own fills instead of
+/// swapping them: the marked piece is the mask and the sibling keeps its extra fill.
+fn moving_a_mask_that_is_a_copy_of_its_sibling_keeps_their_own_fills<E: Engine>() {
+    let (mut s, a, _) = document();
+    let extra = Paint::solid(Color::rgb(0.0, 0.0, 1.0));
+    let first = node(&s, a);
+    let top = first.appearance.fill_paint();
+    let mut under = first.clone();
+    under.id = NodeId(9000);
+    under.name = Some("Under".into());
+    let mut appearance = (*under.appearance).clone();
+    appearance.items.insert(0, AppearanceItem::Fill(FillLayer::new(extra.clone())));
+    under.appearance = appearance.into();
+    let mut mask = first;
+    mask.id = NodeId(9001);
+    mask.name = Some("Mask".into());
+    let art = Node::group(NodeId(9002), vec![Arc::new(under), Arc::new(mask)]);
+    symbols(&mut s, a);
+    apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
+    let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, .. } = &before.kind else { panic!("the art is a group") };
+    assert_eq!(fills(&children[0]), [extra.clone(), top.clone()], "the sibling starts with two fills");
+    assert_eq!(fills(&children[1]).as_slice(), std::slice::from_ref(&top), "the copy starts with one");
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.children[1].clipMask = true");
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children: after_children, clip } = &after.kind else { panic!("the art is still a group") };
+    assert!(*clip, "the art clips");
+    assert_eq!(after_children[0].name.as_deref(), Some("Mask"), "the marked copy is first");
+    assert!(matches!(after_children[0].kind, NodeKind::Path { clipping: true, .. }), "and it is the clipping path");
+    assert!(
+        !fills(&after_children[0]).contains(&extra),
+        "the mask does not take the sibling's extra fill (it paints nothing, as a mask a script makes)"
+    );
+    assert_eq!(after_children[1].name.as_deref(), Some("Under"), "the sibling follows");
+    assert_eq!(fills(&after_children[1]), [extra, top], "and keeps its extra fill");
+}
+
 /// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.
 fn writes_dashes<E: Engine>() {
     let (mut s, a, _) = document();
@@ -3904,6 +4000,16 @@ macro_rules! engine_tests {
             #[test]
             fn moving_a_mask_in_a_definition_puts_it_before_an_image() {
                 super::moving_a_mask_in_a_definition_puts_it_before_an_image::<$engine>();
+            }
+
+            #[test]
+            fn moving_a_mask_in_a_definition_also_moving_it_keeps_its_sibling_and_the_image() {
+                super::moving_a_mask_in_a_definition_also_moving_it_keeps_its_sibling_and_the_image::<$engine>();
+            }
+
+            #[test]
+            fn moving_a_mask_that_is_a_copy_of_its_sibling_keeps_their_own_fills() {
+                super::moving_a_mask_that_is_a_copy_of_its_sibling_keeps_their_own_fills::<$engine>();
             }
 
             #[test]
