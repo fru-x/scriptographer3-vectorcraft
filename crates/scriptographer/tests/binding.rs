@@ -386,7 +386,7 @@ fn clip_mask_on_a_later_child_of_a_definition_clips_by_it<E: Engine>() {
     let first = node(&s, a);
     let mut second = node(&s, b);
     second.name = Some("Mask".into());
-    let art = Node::group(NodeId(9000), vec![Arc::new(first), Arc::new(second)]);
+    let art = Node::group(NodeId(9000), vec![Arc::new(first.clone()), Arc::new(second.clone())]);
     symbols(&mut s, a);
     apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": art }] })).unwrap();
     let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
@@ -399,10 +399,44 @@ fn clip_mask_on_a_later_child_of_a_definition_clips_by_it<E: Engine>() {
     assert_eq!(children.len(), 2, "the art still has both pieces");
     assert_eq!(children[0].name.as_deref(), Some("Mask"), "the marked child is first");
     assert!(matches!(children[0].kind, NodeKind::Path { clipping: true, .. }), "and it is the clipping path");
-    assert!(
-        !matches!(children[1].kind, NodeKind::Path { clipping: true, .. }),
-        "the child that was first no longer clips"
+    assert!(!matches!(children[1].kind, NodeKind::Path { clipping: true, .. }), "the child that was first no longer clips");
+    let output = run::<E>(
+        &mut s,
+        "var art = project.symbolDefinitions[0].item\n\
+         console.log('art', art.firstChild.name, art.firstChild.index)",
     );
+    assert_eq!(output, ["art Mask 0"], "the script's group has the marked child first too");
+    // A mask inside a group of the definition's art moves first there too, at any depth.
+    let mut under = first.clone();
+    under.id = NodeId(9001);
+    under.name = Some("Under".into());
+    let mut nested_mask = second;
+    nested_mask.id = NodeId(9002);
+    nested_mask.name = Some("Nested Mask".into());
+    let nested = Node::group(NodeId(9003), vec![Arc::new(under), Arc::new(nested_mask)]);
+    let outer = Node::group(NodeId(9004), vec![Arc::new(first.clone()), Arc::new(nested)]);
+    apply_patch(&mut s, &json!({ "symbols": [{ "name": "Box", "art": outer }] })).unwrap();
+    let before = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, clip } = &before.kind else { panic!("the art is a group") };
+    assert!(!*clip, "the root art does not clip by a mask inside its group");
+    let NodeKind::Group { clip: inner_clip, .. } = &children[1].kind else { panic!("the nested art is a group") };
+    assert!(!*inner_clip, "nor does the nested group before the script runs");
+    run::<E>(&mut s, "project.symbolDefinitions[0].item.children[1].children[1].clipMask = true");
+    let after = s.active().unwrap().doc.symbol("Box").unwrap().art.clone();
+    let NodeKind::Group { children, clip } = &after.kind else { panic!("the art is still a group") };
+    assert!(!*clip, "the root art still does not clip");
+    let NodeKind::Group { children: inner, clip: inner_clip } = &children[1].kind else { panic!("the nested art is still a group") };
+    assert!(*inner_clip, "the nested group clips");
+    assert_eq!(inner.len(), 2, "the nested group still has both pieces");
+    assert_eq!(inner[0].name.as_deref(), Some("Nested Mask"), "the marked child is first in the nested group");
+    assert!(matches!(inner[0].kind, NodeKind::Path { clipping: true, .. }), "and it is the clipping path");
+    assert!(!matches!(inner[1].kind, NodeKind::Path { clipping: true, .. }), "the nested child that was first no longer clips");
+    let output = run::<E>(
+        &mut s,
+        "var inner = project.symbolDefinitions[0].item.children[1]\n\
+         console.log('inner', inner.firstChild.name, inner.firstChild.index)",
+    );
+    assert_eq!(output, ["inner Nested Mask 0"], "the script's nested group has the marked child first too");
 }
 
 /// Dashes scripts set are the stroke's, aligned to corners or exact, and go with an empty dash array.

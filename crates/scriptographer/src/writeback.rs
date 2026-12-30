@@ -136,6 +136,38 @@ fn normalize_clipping_parents<H: Clone + 'static>(call: &mut dyn Call<H>, change
     Ok(out)
 }
 
+/// Moves a child a script marked with `clipMask` first in its group inside a definition's art, in
+/// the script's group too, so the order written and the script's agree, at any depth of the art.
+/// The top level of a pattern's art is left as it is: the document holds a pattern's pieces as a
+/// list, without a group that could clip.
+fn normalize_definition_clips<H: Clone + 'static>(call: &mut dyn Call<H>, container: &H, move_mask: bool) -> Result<(), Error> {
+    if !matches!(call.get(container, "className")?, Value::String(class) if class == "Group" || class == "Layer") {
+        return Ok(());
+    }
+    let children = object(call, container, "children")?;
+    let count = number(call.get(&children, "length")?) as usize;
+    let mut list = Vec::with_capacity(count);
+    for i in 0..count {
+        list.push(object(call, &children, &i.to_string())?);
+    }
+    for child in &list {
+        normalize_definition_clips(call, child, true)?;
+    }
+    if move_mask {
+        let mut mask = None;
+        for (i, child) in list.iter().enumerate() {
+            if matches!(call.get(child, "clipMask")?, Value::Bool(true)) {
+                mask = Some(i);
+                break;
+            }
+        }
+        if let Some(index) = mask.filter(|i| *i != 0) {
+            method(call, container, "insertChild", &[Value::Number(0.0), Value::Js(list[index].clone())])?;
+        }
+    }
+    Ok(())
+}
+
 /// The patch of the document `uid` for `changes` and `definitions`, made against `doc`, or `None`
 /// when they change nothing. `documents` are all the open documents by their uids: an item
 /// that arrives from one of them unchanged goes in as it was there ([`News::kept_moved_art`]).
@@ -337,6 +369,7 @@ fn written_definitions<H: Clone + 'static>(call: &mut dyn Call<H>, doc: &Documen
     for definition in definitions {
         let Value::String(key) = call.get(definition, "key")? else { continue };
         let item = object(call, definition, "item")?;
+        normalize_definition_clips(call, &item, key.starts_with("symbol/"))?;
         let json = export(call, &item)?;
         if let Some(name) = key.strip_prefix("symbol/") {
             let node = new_node(&json)?;
