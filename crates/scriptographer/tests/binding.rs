@@ -2800,6 +2800,47 @@ fn reordered_script_effects_keep_what_they_drew<E: Engine>() {
     );
 }
 
+/// Reversing the returned `item.effects` list itself, instead of setting `item.effects`,
+/// reorders the effects in the document too, each keeping what it drew with it.
+fn reversing_the_effects_list_in_place_reorders_them_in_the_document<E: Engine>() {
+    let (mut s, a, _) = document();
+    let drawn = |x: f64| {
+        serde_json::to_value(craft_geom::PathData::single(craft_geom::SubPath::polyline(
+            &[Point::new(0.0, 0.0), Point::new(x, 0.0), Point::new(0.0, x)],
+            true,
+        )))
+        .unwrap()
+    };
+    let (first_input, first_output) = ("first-input", drawn(10.0));
+    let (second_input, second_output) = ("second-input", drawn(20.0));
+    let mut object = s.execute("document.node", &json!({ "id": a.0 })).unwrap();
+    object["appearance"]["effects"] = json!([
+        { "id": "script.first", "params": { "amount": 1, "_input": first_input, "_output": first_output.clone() }, "visible": true },
+        { "id": "script.second", "params": { "amount": 2, "_input": second_input, "_output": second_output.clone() }, "visible": true },
+    ]);
+    apply_patch(&mut s, &json!({ "replace": [object] })).unwrap();
+    let output = run::<E>(
+        &mut s,
+        &format!(
+            "var item = project.getItemByKey({})\n\
+             item.effects.reverse()\n\
+             console.log(item.effects[0].type, item.effects[1].type)",
+            a.0
+        ),
+    );
+    assert_eq!(output, ["second first"], "the script sees its effects reversed");
+    let effects = node(&s, a).appearance.effects.clone();
+    assert_eq!(effects.len(), 2);
+    assert_eq!(
+        (effects[0].id.as_str(), &effects[0].params["amount"], &effects[0].params["_input"], &effects[0].params["_output"]),
+        ("script.second", &json!(2), &json!(second_input), &second_output)
+    );
+    assert_eq!(
+        (effects[1].id.as_str(), &effects[1].params["amount"], &effects[1].params["_input"], &effects[1].params["_output"]),
+        ("script.first", &json!(1), &json!(first_input), &first_output)
+    );
+}
+
 /// Two effects of the same type share its id: swapping them keeps each one's cache with
 /// its own parameters, not with the other effect of the type.
 fn reordered_effects_of_the_same_type_keep_what_they_drew<E: Engine>() {
@@ -3955,6 +3996,11 @@ macro_rules! engine_tests {
             #[test]
             fn reordered_script_effects_keep_what_they_drew() {
                 super::reordered_script_effects_keep_what_they_drew::<$engine>();
+            }
+
+            #[test]
+            fn reversing_the_effects_list_in_place_reorders_them_in_the_document() {
+                super::reversing_the_effects_list_in_place_reorders_them_in_the_document::<$engine>();
             }
 
             #[test]
